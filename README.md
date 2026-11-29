@@ -48,10 +48,30 @@ Bot em Python para acompanhar movimentações em mercados da Polymarket, emitir 
 | `TELEGRAM_CHAT_ID` | Sim | Chat que recebe mensagens |
 | `ODDS_API_KEY` | Para Odds API | Chave da The Odds API |
 | `ACESAPI_API_KEY` | Para recursos AcesAPI | Chave da AcesAPI |
+| `ACESAPI_AUTO_ANALYSIS_ENABLED` | Não | Ativa/desativa enriquecimento automático de tênis (padrão `False`) |
+| `UPSTASH_REDIS_REST_URL` | Não | URL REST da base Upstash Redis Free |
+| `UPSTASH_REDIS_REST_TOKEN` | Não | Token REST privado do Upstash |
 | `TELEGRAM_USER_ID` | Não | Restringe comandos a um usuário |
 | `AUTO_START` | Não | Inicialização automática do monitor |
 
 No Render, configure essas variáveis na seção **Environment** do serviço. Não coloque segredos em arquivos versionados.
+
+## Economia dos créditos AcesAPI
+
+A análise automática de tênis em alertas Odds Value fica **desativada por padrão** (`ACESAPI_AUTO_ANALYSIS_ENABLED=False`). Os comandos manuais `/tenis`, `/h2h` e `/prejogo` continuam disponíveis. Uma análise pré-jogo completa pode custar até 15 créditos sem cache.
+
+O cache das respostas AcesAPI dura 24 horas e normaliza nomes e pares H2H para evitar consultas equivalentes. Para manter cache e orçamento mesmo após reinicializações do Render Free, o projeto suporta Upstash Redis REST opcional.
+
+### Upstash Redis Free (opcional)
+
+1. Crie uma base Redis no plano **Free** em https://console.upstash.com/.
+2. Copie o **HTTPS REST URL** e o **REST Token** da base.
+3. No Render, adicione `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` como variáveis de ambiente.
+4. Mantenha `ACESAPI_AUTO_ANALYSIS_ENABLED=False` para não gastar créditos automaticamente. Só habilite com `True` se realmente quiser a análise automática.
+
+Com as duas variáveis configuradas, o contador de créditos usa uma reserva atômica de 30 dias e o cache de respostas fica no Redis. Se o Redis configurado estiver indisponível, novas consultas AcesAPI são bloqueadas por segurança. Sem Upstash, o bot usa o contador/cache local; no Render Free, esses dados locais podem ser perdidos em reinicializações.
+
+O código não cria a conta nem ativa plano pago. Selecione somente o plano Free no Upstash e não habilite Pay as You Go/upgrade automático.
 
 ## Persistência no Render gratuito
 

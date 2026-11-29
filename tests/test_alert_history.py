@@ -53,6 +53,67 @@ class AlertHistoryTests(unittest.TestCase):
         usage = alert_history.get_api_usage("acesapi", 500, reserve=100, now=1001)
         self.assertEqual(usage["used"], 0)
 
+    def test_upstash_quota_reservation_uses_atomic_remote_counter(self):
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"result": [1, 15, 1]}
+
+        with patch.object(alert_history.config, "UPSTASH_REDIS_CONFIGURED", True), \
+             patch.object(alert_history.config, "UPSTASH_REDIS_PARTIAL_CONFIG", False), \
+             patch.object(alert_history.requests, "post", return_value=FakeResponse()) as post:
+            result = alert_history.reserve_api_credits(
+                "acesapi", 15, 500, reserve=100, now=1000
+            )
+
+        self.assertTrue(result["allowed"])
+        self.assertEqual(result["used"], 15)
+        self.assertTrue(result["reservation_id"].startswith("redis:"))
+        command = post.call_args.kwargs["json"]
+        self.assertEqual(command[0], "EVAL")
+        self.assertEqual(command[2], 2)
+
+    def test_upstash_failure_blocks_acesapi_request(self):
+        with patch.object(alert_history.config, "UPSTASH_REDIS_CONFIGURED", True), \
+             patch.object(alert_history.config, "UPSTASH_REDIS_PARTIAL_CONFIG", False), \
+             patch.object(alert_history.requests, "post", side_effect=TimeoutError("offline")):
+            result = alert_history.reserve_api_credits(
+                "acesapi", 5, 500, reserve=100
+            )
+
+        self.assertFalse(result["allowed"])
+        self.assertIsNone(result["used"])
+        self.assertIsNone(result["reservation_id"])
+
+    def test_upstash_cache_reads_and_writes_json_with_ttl(self):
+        class FakeResponse:
+            def __init__(self, value):
+                self.value = value
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"result": self.value}
+
+        with patch.object(alert_history.config, "UPSTASH_REDIS_CONFIGURED", True), \
+             patch.object(alert_history.config, "UPSTASH_REDIS_PARTIAL_CONFIG", False), \
+             patch.object(alert_history.requests, "post", side_effect=[
+                 FakeResponse('{"player":{"player_id":"123"}}'),
+                 FakeResponse("OK"),
+             ]) as post:
+            cached = alert_history.get_api_cache("test-cache-key")
+            saved = alert_history.set_api_cache(
+                "test-cache-key", {"player": {"player_id": "123"}}, 3600
+            )
+
+        self.assertEqual(cached["player"]["player_id"], "123")
+        self.assertTrue(saved)
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args_list[1].kwargs["json"][-2:], ["EX", 3600])
+
     def test_failed_alert_delivery_can_release_cooldown(self):
         self.assertTrue(alert_history.claim_cooldown("clob:spike:test", 60, now=1000))
         self.assertTrue(alert_history.release_cooldown("clob:spike:test"))

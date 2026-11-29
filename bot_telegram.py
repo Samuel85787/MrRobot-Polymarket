@@ -345,7 +345,8 @@ async def processar_comando(texto):
             f"Cooldown Odds: {config.ODDS_COOLDOWN_SECONDS}s\n"
             f"Consulta de odds: a cada {config.ODDS_CHECK_INTERVAL / 3600:.1f} horas\n"
             f"Feeds por ciclo: {config.ODDS_API_MAX_FEEDS_PER_CYCLE}\n"
-            f"Reserva de créditos: {config.ODDS_API_CREDITS_RESERVE}"
+            f"Reserva de créditos: {config.ODDS_API_CREDITS_RESERVE}\n"
+            f"Análise automática AcesAPI: {'ativada' if config.ACESAPI_AUTO_ANALYSIS_ENABLED else 'desativada (economiza créditos)'}"
         )
 
     elif texto in ["/resumo", "/hoje"]:
@@ -436,6 +437,13 @@ async def processar_comando(texto):
                 f"Última consulta: {odds['last_cost'] if odds['last_cost'] is not None else '—'} crédito(s)",
                 "Estado: pausado para proteger a quota" if odds["paused"] else "Estado: ativo",
             ])
+        if config.UPSTASH_REDIS_CONFIGURED:
+            armazenamento_aces = "Upstash Redis (persistente)"
+        elif config.UPSTASH_REDIS_PARTIAL_CONFIG:
+            armazenamento_aces = "Upstash incompleto; consultas bloqueadas"
+        else:
+            armazenamento_aces = "SQLite local (pode ser apagado no Render Free)"
+
         linhas.extend([
             "",
             "🎾 ACESAPI",
@@ -447,7 +455,8 @@ async def processar_comando(texto):
             "🏀 ESPN: cache local e limite interno; sem quota pública documentada.",
             "🟣 Gamma/CLOB: fontes públicas do Polymarket.",
             "",
-            "AcesAPI: contador local estimado, não saldo oficial da conta.",
+            f"Armazenamento AcesAPI: {armazenamento_aces}.",
+            "Análise automática de tênis: ativada" if config.ACESAPI_AUTO_ANALYSIS_ENABLED else "Análise automática de tênis: desativada para preservar créditos.",
         ])
         await enviar_mensagem("\n".join(linhas))
 

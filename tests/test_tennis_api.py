@@ -5,6 +5,25 @@ import tennis_api
 
 
 class TennisApiTests(unittest.TestCase):
+    def test_cache_keys_normalize_names_and_reverse_h2h_pairs(self):
+        first_search = tennis_api._cache_key(
+            "search_players", {"name": "  JANNIK   Sinner ", "league": "TENNIS"}
+        )
+        second_search = tennis_api._cache_key(
+            "search_players", {"name": "jannik sinner", "league": "tennis"}
+        )
+        self.assertEqual(first_search, second_search)
+
+        first_h2h = tennis_api._cache_key(
+            "get_head_to_head",
+            {"player_id": "123", "opponent_id": "456", "league": "tennis"},
+        )
+        reverse_h2h = tennis_api._cache_key(
+            "get_head_to_head",
+            {"player_id": "456", "opponent_id": "123", "league": "tennis"},
+        )
+        self.assertEqual(first_h2h, reverse_h2h)
+
     def test_probabilidade_elo_e_simetrica(self):
         prob_a = tennis_api.probabilidade_elo(2000, 1600)
         prob_b = tennis_api.probabilidade_elo(1600, 2000)

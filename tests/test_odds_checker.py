@@ -161,7 +161,8 @@ class TennisAutomaticAnalysisTests(unittest.IsolatedAsyncioTestCase):
             "status": "ok", "reference_prob": None, "selected_player": None,
             "surface": "hard", "league": "tennis",
         }
-        with patch.object(odds_checker, "_estimate_market_ev",
+        with patch.object(odds_checker.config, "ACESAPI_AUTO_ANALYSIS_ENABLED", True), \
+             patch.object(odds_checker, "_estimate_market_ev",
                           new=AsyncMock(side_effect=[fake_ev, None])), \
              patch.object(odds_checker, "analisar_matchup",
                           new=AsyncMock(return_value=analise)) as analisar, \
@@ -177,6 +178,51 @@ class TennisAutomaticAnalysisTests(unittest.IsolatedAsyncioTestCase):
             league="tennis", surface="hard",
         )
         self.assertTrue(send.await_args.kwargs["tennis_analysis"]["status"] == "ok")
+
+    async def test_automatic_acesapi_analysis_is_skipped_by_default(self):
+        inicio = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+        game = {
+            "id": "tennis-no-auto",
+            "home_team": "Jannik Sinner",
+            "away_team": "Alexander Zverev",
+            "commence_time": inicio,
+        }
+        pinnacle_market = {
+            "outcomes": [
+                {"name": "Jannik Sinner", "price": 1.50},
+                {"name": "Alexander Zverev", "price": 3.00},
+            ]
+        }
+        pm_market = {
+            "_sport": "Tênis ATP",
+            "conditionId": "tennis-no-auto-condition",
+            "question": "Will Jannik Sinner beat Alexander Zverev?",
+            "surface": "hard",
+            "outcomes": ["Yes", "No"],
+            "clobTokenIds": ["no-auto-yes", "no-auto-no"],
+            "feesEnabled": False,
+        }
+        fake_ev = {
+            "net_ev_pct": 10.0, "stake_usd": 100, "average_price": 0.5,
+            "best_bid": 0.49, "best_ask": 0.5, "spread_pct": 2,
+            "slippage_pct": 0, "fee_usd": 0, "gross_shares": 200,
+            "net_shares": 200, "net_profit_usd": 10,
+            "top_ask_depth_usd": 100, "book_age_seconds": 1,
+        }
+        with patch.object(odds_checker.config, "ACESAPI_AUTO_ANALYSIS_ENABLED", False), \
+             patch.object(odds_checker, "_estimate_market_ev",
+                          new=AsyncMock(side_effect=[fake_ev, None])), \
+             patch.object(odds_checker, "claim_cooldown", return_value=True), \
+             patch.object(odds_checker, "analisar_matchup", new=AsyncMock()) as analisar, \
+             patch.object(odds_checker, "send_arbitrage_alert",
+                          new=AsyncMock(return_value=True)) as send:
+            await check_outcomes(
+                game, pinnacle_market, pm_market,
+                "Jannik Sinner", "Alexander Zverev", session=object(),
+            )
+
+        analisar.assert_not_awaited()
+        self.assertIsNone(send.await_args.kwargs["tennis_analysis"])
 
     async def test_live_or_unknown_start_time_does_not_spend_aces_credits(self):
         self.assertFalse(odds_checker._eh_pre_jogo({"commence_time": None}))

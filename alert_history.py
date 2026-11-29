@@ -4,14 +4,90 @@ import logging
 import os
 import sqlite3
 import time
+import uuid
 from contextlib import contextmanager
 
 import aiohttp
+import requests
 
 import config
 
 logger = logging.getLogger(__name__)
 DB_PATH = os.getenv("ALERT_HISTORY_DB", "alert_history.db")
+_UPSTASH_USAGE_KEY_PREFIX = "mrrobot:api-usage:"
+_UPSTASH_RESERVATION_KEY_PREFIX = "mrrobot:api-reservation:"
+_UPSTASH_CACHE_PREFIX = "mrrobot:acesapi-cache:"
+_UPSTASH_WINDOW_SECONDS = 30 * 24 * 60 * 60
+
+_UPSTASH_RESERVE_SCRIPT = """
+local cutoff = tonumber(ARGV[1]) - tonumber(ARGV[5])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cutoff)
+local entries = redis.call('ZRANGE', KEYS[1], 0, -1)
+local used = 0
+for _, member in ipairs(entries) do
+    used = used + (tonumber(string.match(member, ':(%d+)$')) or 0)
+end
+local cost = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+if used + cost > limit then
+    return {0, used, #entries}
+end
+local member = ARGV[4] .. ':' .. cost
+redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), member)
+redis.call('SET', KEYS[2], member, 'EX', tonumber(ARGV[5]))
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+return {1, used + cost, #entries + 1}
+"""
+
+_UPSTASH_USAGE_SCRIPT = """
+local cutoff = tonumber(ARGV[1]) - tonumber(ARGV[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cutoff)
+local entries = redis.call('ZRANGE', KEYS[1], 0, -1)
+local used = 0
+for _, member in ipairs(entries) do
+    used = used + (tonumber(string.match(member, ':(%d+)$')) or 0)
+end
+return {used, #entries}
+"""
+
+_UPSTASH_REFUND_SCRIPT = """
+local member = redis.call('GET', KEYS[2])
+if not member then return 0 end
+local removed = redis.call('ZREM', KEYS[1], member)
+redis.call('DEL', KEYS[2])
+return removed
+"""
+
+def _upstash_enabled():
+    if getattr(config, "UPSTASH_REDIS_PARTIAL_CONFIG", False):
+        raise RuntimeError("Configure UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN juntos.")
+    return bool(getattr(config, "UPSTASH_REDIS_CONFIGURED", False))
+
+def _upstash_command(command):
+    if not _upstash_enabled():
+        raise RuntimeError("Upstash Redis não está configurado.")
+    response = requests.post(
+        config.UPSTASH_REDIS_REST_URL,
+        headers={"Authorization": f"Bearer {config.UPSTASH_REDIS_REST_TOKEN}"},
+        json=list(command), timeout=5,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or "error" in payload:
+        raise RuntimeError("Resposta inválida do Upstash.")
+    return payload.get("result")
+
+def get_api_cache(cache_key):
+    if not _upstash_enabled(): return None
+    value = _upstash_command(("GET", f"{_UPSTASH_CACHE_PREFIX}{cache_key}"))
+    return None if value is None else json.loads(value)
+
+def set_api_cache(cache_key, value, ttl_seconds=86400):
+    if not _upstash_enabled(): return False
+    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    _upstash_command(("SET", f"{_UPSTASH_CACHE_PREFIX}{cache_key}", encoded, "EX", max(60, int(ttl_seconds))))
+    return True
+
 
 
 @contextmanager
@@ -135,51 +211,74 @@ def set_state(key, value):
 
 
 def reserve_api_credits(provider, cost, monthly_budget, reserve=0, now=None):
-    """Reserve credits against a rolling 30-day local budget; fail closed on DB errors."""
+    """Reserve a rolling 30-day API budget locally or in Upstash Redis."""
     timestamp = float(time.time() if now is None else now)
     credits = max(0, int(cost))
     budget = max(1, int(monthly_budget))
     protected = max(0, int(reserve))
-    cutoff = timestamp - 30 * 24 * 60 * 60
+    limit = max(0, budget - protected)
+    try:
+        if _upstash_enabled():
+            reservation_id = uuid.uuid4().hex
+            result = _upstash_command((
+                "EVAL", _UPSTASH_RESERVE_SCRIPT, 2,
+                f"{_UPSTASH_USAGE_KEY_PREFIX}{provider}",
+                f"{_UPSTASH_RESERVATION_KEY_PREFIX}{reservation_id}",
+                timestamp, credits, limit, reservation_id, _UPSTASH_WINDOW_SECONDS,
+            ))
+            if not isinstance(result, list) or len(result) < 2:
+                raise RuntimeError("Resposta inválida ao reservar créditos no Upstash.")
+            allowed, used = bool(int(result[0])), int(result[1])
+            return {"allowed": allowed, "used": used, "budget": budget,
+                    "reserve": protected, "remaining": max(0, budget - used),
+                    "available": max(0, limit - used),
+                    "reservation_id": f"redis:{reservation_id}" if allowed else None}
+    except Exception as exc:
+        logger.warning("Contador Upstash indisponível; consulta bloqueada: %s", type(exc).__name__)
+        return {"allowed": False, "used": None, "budget": budget,
+                "reserve": protected, "remaining": None, "available": None,
+                "reservation_id": None}
+    cutoff = timestamp - _UPSTASH_WINDOW_SECONDS
     try:
         with _connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT COALESCE(SUM(credits), 0) AS used FROM api_usage_events "
-                "WHERE provider = ? AND created_at >= ?",
-                (str(provider), cutoff),
+                "WHERE provider = ? AND created_at >= ?", (str(provider), cutoff)
             ).fetchone()
             used = int(row["used"] or 0)
-            limit = max(0, budget - protected)
             if used + credits > limit:
-                return {
-                    "allowed": False, "used": used, "budget": budget,
-                    "reserve": protected, "remaining": max(0, budget - used),
-                    "available": max(0, limit - used), "reservation_id": None,
-                }
+                return {"allowed": False, "used": used, "budget": budget,
+                        "reserve": protected, "remaining": max(0, budget - used),
+                        "available": max(0, limit - used), "reservation_id": None}
             cursor = db.execute(
                 "INSERT INTO api_usage_events(provider, credits, created_at) VALUES (?, ?, ?)",
-                (str(provider), credits, timestamp),
+                (str(provider), credits, timestamp)
             )
             used += credits
-            return {
-                "allowed": True, "used": used, "budget": budget,
-                "reserve": protected, "remaining": max(0, budget - used),
-                "available": max(0, limit - used), "reservation_id": cursor.lastrowid,
-            }
+            return {"allowed": True, "used": used, "budget": budget,
+                    "reserve": protected, "remaining": max(0, budget - used),
+                    "available": max(0, limit - used), "reservation_id": cursor.lastrowid}
     except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
         logger.warning("Orçamento local da API %s indisponível: %s", provider, type(exc).__name__)
-        return {
-            "allowed": False, "used": None, "budget": budget,
-            "reserve": protected, "remaining": None, "available": None,
-            "reservation_id": None,
-        }
-
+        return {"allowed": False, "used": None, "budget": budget,
+                "reserve": protected, "remaining": None, "available": None,
+                "reservation_id": None}
 
 def refund_api_credits(reservation_id):
-    """Remove a local reservation when the provider confirms an automatic refund."""
-    if reservation_id is None:
-        return False
+    if reservation_id is None: return False
+    if isinstance(reservation_id, str) and reservation_id.startswith("redis:"):
+        try:
+            reservation = reservation_id.split(":", 1)[1]
+            result = _upstash_command((
+                "EVAL", _UPSTASH_REFUND_SCRIPT, 2,
+                f"{_UPSTASH_USAGE_KEY_PREFIX}acesapi",
+                f"{_UPSTASH_RESERVATION_KEY_PREFIX}{reservation}",
+            ))
+            return bool(int(result or 0))
+        except Exception as exc:
+            logger.warning("Não foi possível estornar reserva Upstash: %s", type(exc).__name__)
+            return False
     try:
         with _connection() as db:
             cursor = db.execute("DELETE FROM api_usage_events WHERE id = ?", (int(reservation_id),))
@@ -188,34 +287,37 @@ def refund_api_credits(reservation_id):
         logger.warning("Não foi possível ajustar o orçamento local da API: %s", type(exc).__name__)
         return False
 
-
 def get_api_usage(provider, monthly_budget, reserve=0, now=None):
     timestamp = float(time.time() if now is None else now)
-    cutoff = timestamp - 30 * 24 * 60 * 60
+    cutoff = timestamp - _UPSTASH_WINDOW_SECONDS
     budget = max(1, int(monthly_budget))
     protected = max(0, int(reserve))
     try:
-        with _connection() as db:
-            row = db.execute(
-                "SELECT COALESCE(SUM(credits), 0) AS used, COUNT(*) AS requests "
-                "FROM api_usage_events WHERE provider = ? AND created_at >= ?",
-                (str(provider), cutoff),
-            ).fetchone()
-        used = int(row["used"] or 0)
-        return {
-            "provider": str(provider), "used": used, "requests": int(row["requests"] or 0),
-            "budget": budget, "reserve": protected, "remaining": max(0, budget - used),
-            "available": max(0, budget - protected - used),
-            "paused": used >= max(0, budget - protected), "window_days": 30,
-        }
-    except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
-        logger.warning("Não foi possível ler o orçamento local da API %s: %s", provider, type(exc).__name__)
-        return {
-            "provider": str(provider), "used": None, "requests": None,
-            "budget": budget, "reserve": protected, "remaining": None,
-            "available": None, "paused": True, "window_days": 30,
-        }
-
+        if _upstash_enabled():
+            result = _upstash_command((
+                "EVAL", _UPSTASH_USAGE_SCRIPT, 1,
+                f"{_UPSTASH_USAGE_KEY_PREFIX}{provider}", timestamp, _UPSTASH_WINDOW_SECONDS,
+            ))
+            if not isinstance(result, list) or len(result) < 2:
+                raise RuntimeError("Resposta inválida ao consultar consumo no Upstash.")
+            used, requests_count = int(result[0]), int(result[1])
+        else:
+            with _connection() as db:
+                row = db.execute(
+                    "SELECT COALESCE(SUM(credits), 0) AS used, COUNT(*) AS requests "
+                    "FROM api_usage_events WHERE provider = ? AND created_at >= ?",
+                    (str(provider), cutoff)
+                ).fetchone()
+            used, requests_count = int(row["used"] or 0), int(row["requests"] or 0)
+        return {"provider": str(provider), "used": used, "requests": requests_count,
+                "budget": budget, "reserve": protected, "remaining": max(0, budget - used),
+                "available": max(0, budget - protected - used),
+                "paused": used >= max(0, budget - protected), "window_days": 30}
+    except Exception as exc:
+        logger.warning("Não foi possível ler o orçamento API %s: %s", provider, type(exc).__name__)
+        return {"provider": str(provider), "used": None, "requests": None,
+                "budget": budget, "reserve": protected, "remaining": None,
+                "available": None, "paused": True, "window_days": 30}
 
 def release_cooldown(key):
     """Release an alert cooldown after delivery fails so the signal can retry."""

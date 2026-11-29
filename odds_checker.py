@@ -820,7 +820,8 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
 
         analise_tenis = None
         esporte = str(pm_market.get("_sport") or pm_market.get("sport") or "")
-        if esporte in ("Tênis ATP", "Tênis WTA") and _eh_pre_jogo(game):
+        if (esporte in ("Tênis ATP", "Tênis WTA") and _eh_pre_jogo(game)
+                and config.ACESAPI_AUTO_ANALYSIS_ENABLED):
             liga = "wta" if esporte == "Tênis WTA" else "tennis"
             superficie = detectar_superficie_tenis(game, pm_market)
             try:

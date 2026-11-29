@@ -4,6 +4,8 @@ A chave é lida exclusivamente de ACESAPI_API_KEY (variável de ambiente).
 Consultas são armazenadas em cache para preservar os créditos do plano gratuito.
 """
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -13,7 +15,10 @@ import aiohttp
 
 import config
 from acesapi_config import API_KEY
-from alert_history import reserve_api_credits, refund_api_credits, get_api_usage
+from alert_history import (
+    reserve_api_credits, refund_api_credits, get_api_usage,
+    get_api_cache, set_api_cache,
+)
 from health_status import set_service, record_latency
 
 logger = logging.getLogger(__name__)
@@ -64,8 +69,23 @@ def _normalizar_nome(valor):
 
 
 def _cache_key(endpoint, payload):
-    itens = tuple(sorted((str(k), str(v)) for k, v in payload.items()))
+    """Canonicalize semantically equivalent queries to avoid duplicate credits."""
+    normalized = dict(payload or {})
+    if endpoint == "search_players" and normalized.get("name"):
+        normalized["name"] = _normalizar_nome(normalized["name"])
+        normalized["league"] = str(normalized.get("league") or "tennis").lower()
+    if endpoint == "get_head_to_head":
+        player_a = str(normalized.get("player_id") or "")
+        player_b = str(normalized.get("opponent_id") or "")
+        normalized["player_id"], normalized["opponent_id"] = sorted((player_a, player_b))
+        normalized["league"] = str(normalized.get("league") or "tennis").lower()
+    itens = tuple(sorted((str(k), str(v)) for k, v in normalized.items()))
     return endpoint, itens
+
+
+def _durable_cache_key(key):
+    raw = json.dumps([key[0], key[1]], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _store_cache(key, result):
@@ -100,8 +120,23 @@ async def _request(endpoint, payload=None):
         if cached and agora - cached[0] < CACHE_TTL_SECONDS:
             return cached[1]
 
+        # Upstash cache is checked after the in-process cache. If configured but
+        # unavailable, fail closed rather than spend a credit on a duplicate call.
+        try:
+            durable_key = _durable_cache_key(key)
+            durable_cached = await asyncio.to_thread(get_api_cache, durable_key)
+        except Exception as exc:
+            set_service("acesapi_cache", "warning", "cache persistente indisponível; consulta bloqueada")
+            raise AcesAPIError(
+                "Armazenamento gratuito de cache indisponível. A consulta foi bloqueada para preservar créditos."
+            ) from exc
+        if durable_cached is not None:
+            _store_cache(key, durable_cached)
+            return durable_cached
+
         custo = ENDPOINT_CREDITS.get(endpoint, 5)
-        reserva = reserve_api_credits(
+        reserva = await asyncio.to_thread(
+            reserve_api_credits,
             "acesapi", custo, config.ACESAPI_MONTHLY_BUDGET,
             config.ACESAPI_MONTHLY_RESERVE,
         )
@@ -127,7 +162,9 @@ async def _request(endpoint, payload=None):
 
                 if response.status != 200:
                     if response.status >= 500:
-                        refund_api_credits(reserva["reservation_id"])
+                        await asyncio.to_thread(
+                            refund_api_credits, reserva["reservation_id"]
+                        )
                     messages = {
                         400: "Parâmetros inválidos enviados à AcesAPI.",
                         401: "Chave AcesAPI inválida ou sem autorização.",
@@ -147,15 +184,34 @@ async def _request(endpoint, payload=None):
                     raise AcesAPIError("Formato inesperado na resposta da AcesAPI.")
 
                 _store_cache(key, result)
-                usage = get_api_usage(
-                    "acesapi", config.ACESAPI_MONTHLY_BUDGET,
-                    config.ACESAPI_MONTHLY_RESERVE,
-                )
-                set_service(
-                    "acesapi_quota",
-                    "warning" if usage["paused"] else "ok",
-                    f"{usage['used']}/{usage['budget']} créditos estimados em 30 dias",
-                )
+                try:
+                    cache_persistido = await asyncio.to_thread(
+                        set_api_cache, durable_key, result, CACHE_TTL_SECONDS
+                    )
+                    set_service(
+                        "acesapi_cache",
+                        "ok" if cache_persistido else "warning",
+                        "cache persistente ativo" if cache_persistido else "cache local; configure Upstash para persistir",
+                    )
+                except Exception as exc:
+                    # The credit is already spent; keep the successful answer but
+                    # warn that future process restarts may lose this cache entry.
+                    set_service("acesapi_cache", "warning", "não foi possível persistir a resposta")
+                    logger.warning("Falha ao salvar cache AcesAPI: %s", type(exc).__name__)
+                try:
+                    usage = await asyncio.to_thread(
+                        get_api_usage,
+                        "acesapi", config.ACESAPI_MONTHLY_BUDGET,
+                        config.ACESAPI_MONTHLY_RESERVE,
+                    )
+                    set_service(
+                        "acesapi_quota",
+                        "warning" if usage["paused"] else "ok",
+                        f"{usage['used']}/{usage['budget']} créditos estimados em 30 dias",
+                    )
+                except Exception as exc:
+                    set_service("acesapi_quota", "warning", "consulta concluída; saldo temporariamente indisponível")
+                    logger.warning("Não foi possível atualizar o painel de créditos AcesAPI: %s", type(exc).__name__)
                 return result
         except AcesAPIError:
             raise
@@ -224,11 +280,15 @@ async def buscar_confronto(nome_a, nome_b, league="tennis"):
     if str(jogador_a.get("player_id")) == str(jogador_b.get("player_id")):
         return {"status": "same_player", "league": league}
 
+    primeiro, segundo = sorted((
+        str(jogador_a.get("player_id")),
+        str(jogador_b.get("player_id")),
+    ))
     resultado = await _request(
         "get_head_to_head",
         {
-            "player_id": str(jogador_a.get("player_id")),
-            "opponent_id": str(jogador_b.get("player_id")),
+            "player_id": primeiro,
+            "opponent_id": segundo,
             "league": league,
         },
     )
