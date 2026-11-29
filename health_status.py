@@ -1,6 +1,45 @@
+import math
 import time
+from collections import defaultdict, deque
 
 _services = {}
+_latencies = defaultdict(lambda: deque(maxlen=100))
+
+
+def record_latency(source, duration_ms):
+    """Keep a bounded rolling sample of external-service latency in milliseconds."""
+    try:
+        value = float(duration_ms)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(value) or value < 0:
+        return
+    _latencies[str(source)].append(value)
+
+
+def _percentile(values, percentile):
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = max(0, math.ceil(len(ordered) * percentile) - 1)
+    return ordered[min(index, len(ordered) - 1)]
+
+
+def get_latency_metrics():
+    """Summarize recent p50/p95 and average latency for each source."""
+    result = {}
+    for source, samples in _latencies.items():
+        values = list(samples)
+        if not values:
+            continue
+        result[source] = {
+            "samples": len(values),
+            "last_ms": values[-1],
+            "average_ms": sum(values) / len(values),
+            "p50_ms": _percentile(values, 0.50),
+            "p95_ms": _percentile(values, 0.95),
+        }
+    return result
 
 
 def set_service(name, state, detail=None):

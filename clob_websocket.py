@@ -19,7 +19,7 @@ from telegram_notifier import send_alert
 from market_context import formatar_contexto_mercado
 from alert_history import record_alert, claim_cooldown, release_cooldown
 from signal_quality import classificar_fluxo
-from health_status import set_service
+from health_status import set_service, record_latency
 from telegram_ui import multiplicador_bruto_contrato
 
 logger = logging.getLogger(__name__)
@@ -53,12 +53,15 @@ class PolymarketMonitor:
 
         self.last_alert_time = {}
         self.alert_queue = asyncio.PriorityQueue(maxsize=config.ALERT_QUEUE_MAXSIZE)
+        self.urgent_overflow = deque()
+        self.urgent_overflow_maxsize = config.ALERT_URGENT_OVERFLOW_MAXSIZE
+        self._alert_wakeup = asyncio.Event()
         self.pending_alerts = set()
         self._alert_sequence = count()
-        self._alert_tasks = set()
         self.alert_latency_samples = deque(maxlen=100)
         self.alert_queue_skipped = 0
         self.whale_overflow_direct = 0
+        self.whale_overflow_skipped = 0
         self.update_markets(markets)
         set_service(
             "alert_dispatch", "ok",
@@ -209,7 +212,7 @@ class PolymarketMonitor:
         return permitido
 
     def enfileirar_alerta(self, key, priority, callback, args, received_at=None):
-        """Queue a Telegram alert without blocking the CLOB event reader."""
+        """Queue alerts without blocking the CLOB reader or spawning unbounded tasks."""
         if key in self.pending_alerts:
             return True
         received_at = float(received_at if received_at is not None else time.monotonic())
@@ -227,26 +230,39 @@ class PolymarketMonitor:
         try:
             self.alert_queue.put_nowait(job)
         except asyncio.QueueFull:
-            if priority == 0:
-                # Never drop a whale alert, even if the bounded queue is full.
+            if priority == 0 and len(self.urgent_overflow) < self.urgent_overflow_maxsize:
+                # A bounded emergency deque keeps whale alerts ahead of ordinary queued alerts.
+                self.urgent_overflow.append(job)
                 self.whale_overflow_direct += 1
-                task = asyncio.create_task(self._entregar_alerta(job))
-                self._alert_tasks.add(task)
-                task.add_done_callback(self._alert_tasks.discard)
-                set_service("alert_dispatch", "warning", "fila cheia; ordem urgente enviada fora da fila")
+                self._alert_wakeup.set()
+                set_service(
+                    "alert_dispatch", "warning",
+                    f"fila principal cheia; {len(self.urgent_overflow)} baleia(s) na fila urgente",
+                )
                 return True
 
             self.alert_queue_skipped += 1
+            if priority == 0:
+                self.whale_overflow_skipped += 1
             self.pending_alerts.discard(key)
             self.last_alert_time.pop(key, None)
             release_cooldown(f"clob:{key}")
-            set_service("alert_dispatch", "warning", "fila cheia; oscilação liberada para nova tentativa")
-            logger.warning("Fila de alertas cheia; sinal normal liberado para nova tentativa")
+            set_service(
+                "alert_dispatch", "warning",
+                "fila urgente cheia; sinal liberado para nova tentativa"
+                if priority == 0 else
+                "fila cheia; oscilação liberada para nova tentativa",
+            )
+            logger.warning(
+                "Fila de alertas cheia; sinal %s liberado para nova tentativa",
+                "urgente" if priority == 0 else "normal",
+            )
             return False
 
+        self._alert_wakeup.set()
         set_service(
             "alert_dispatch", "ok",
-            f"{self.alert_queue.qsize()} alerta(s) aguardando envio",
+            f"{self.alert_queue.qsize() + len(self.urgent_overflow)} alerta(s) aguardando envio",
         )
         return True
 
@@ -300,6 +316,8 @@ class PolymarketMonitor:
             "delivered": bool(delivered),
         }
         self.alert_latency_samples.append(sample)
+        record_latency("clob_alert_total", total_ms)
+        record_latency("telegram_delivery", pipeline_ms)
         samples = list(self.alert_latency_samples)
         count_samples = len(samples)
         sent = sum(1 for item in samples if item["delivered"])
@@ -313,8 +331,10 @@ class PolymarketMonitor:
             f" · pré-fila p95 {p95_pre_queue} ms · fila p95 {p95_queue} ms"
             f" · envio-pipeline p95 {p95_pipeline} ms · Telegram {sent}/{count_samples} OK"
             f" · puladas por fila cheia {self.alert_queue_skipped}"
-            f" · baleias fora da fila {self.whale_overflow_direct}"
-            f" · pendentes {self.alert_queue.qsize()}/{config.ALERT_QUEUE_MAXSIZE}"
+            f" · baleias na fila urgente {self.whale_overflow_direct}"
+            f" · baleias recusadas por limite {self.whale_overflow_skipped}"
+            f" · pendentes {self.alert_queue.qsize() + len(self.urgent_overflow)}"
+            f"/{config.ALERT_QUEUE_MAXSIZE + self.urgent_overflow_maxsize}"
         )
         state = "warning" if self.alert_queue.full() else "ok"
         set_service("alert_dispatch", state, detail)
@@ -329,13 +349,35 @@ class PolymarketMonitor:
         )
 
     async def processar_fila_alertas(self):
-        """Single sender worker; urgent whale alerts are dequeued before spikes."""
+        """One sender worker drains urgent overflow first, then the priority queue."""
         while True:
-            job = await self.alert_queue.get()
+            veio_da_fila = False
+            if self.urgent_overflow:
+                job = self.urgent_overflow.popleft()
+            else:
+                try:
+                    job = self.alert_queue.get_nowait()
+                    veio_da_fila = True
+                except asyncio.QueueEmpty:
+                    self._alert_wakeup.clear()
+                    # Recheck after clear to avoid losing a wake-up between check and wait.
+                    if self.urgent_overflow or not self.alert_queue.empty():
+                        self._alert_wakeup.set()
+                        continue
+                    await self._alert_wakeup.wait()
+                    continue
+
             try:
                 await self._entregar_alerta(job)
             finally:
-                self.alert_queue.task_done()
+                if veio_da_fila:
+                    self.alert_queue.task_done()
+
+    async def join_alerts(self):
+        """Wait until both queues and in-flight deliveries have been drained."""
+        await self.alert_queue.join()
+        while self.urgent_overflow or self.pending_alerts:
+            await asyncio.sleep(0)
 
     def is_market_finished(self, market):
         end_date_str = market.get("endDate")
@@ -482,20 +524,15 @@ class PolymarketMonitor:
             self.connected = False
             self._ws = None
             try:
-                await asyncio.wait_for(self.alert_queue.join(), timeout=2.0)
+                await asyncio.wait_for(self.join_alerts(), timeout=2.0)
             except asyncio.TimeoutError:
                 logger.warning(
-                    "Encerrando monitor com %s alerta(s) ainda na fila",
-                    self.alert_queue.qsize(),
+                    "Encerrando monitor com %s alerta(s) pendentes (%s urgentes)",
+                    self.alert_queue.qsize(), len(self.urgent_overflow),
                 )
             alert_worker_task.cancel()
             refresh_task.cancel()
             await asyncio.gather(alert_worker_task, refresh_task, return_exceptions=True)
-            if self._alert_tasks:
-                for task in list(self._alert_tasks):
-                    task.cancel()
-                await asyncio.gather(*self._alert_tasks, return_exceptions=True)
-                self._alert_tasks.clear()
 
     async def handle_trade(self, data, received_at=None):
         try:

@@ -13,9 +13,9 @@ from odds_checker import check_arbitrage, get_quota_status, atualizar_saldo_api,
 from sports_score_checker import conectar_sports_ws
 from telegram_notifier import fechar_notificador, iniciar_notificador, send_alert
 from alert_history import (initialize as inicializar_historico, get_metrics, update_resolutions, get_sport_metrics, get_extreme_alerts, replay_backtest, get_period_metrics, get_sport_ranking, get_state, set_state, get_api_usage)
-from health_status import set_service, format_status
+from health_status import set_service, format_status, get_services, get_latency_metrics
 from tennis_api import (AcesAPIError, buscar_perfil, buscar_confronto, analisar_matchup, formatar_perfil, formatar_confronto, formatar_analise_matchup, formatar_ambiguidades_h2h, fechar_sessao as fechar_sessao_acesapi)
-from espn_sports import (SportsDataError, analisar_confronto, formatar_analise as formatar_analise_sports, listar_jogos, formatar_jogos, formatar_status_fontes)
+from espn_sports import (SportsDataError, analisar_confronto, formatar_analise as formatar_analise_sports, listar_jogos, formatar_jogos, formatar_status_fontes, fechar_sessao as fechar_sessao_espn)
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +306,34 @@ async def processar_comando(texto):
             linhas.append("Ainda não há alertas Odds Value registrados.")
         await enviar_mensagem("\n".join(linhas))
 
+    elif texto in ["/latencia", "/latency"]:
+        metricas = get_latency_metrics()
+        nomes = {
+            "gamma_api": "Gamma / mercados",
+            "odds_api": "The Odds API",
+            "espn": "ESPN",
+            "acesapi": "AcesAPI / tênis",
+            "clob_alert_total": "CLOB até alerta",
+            "telegram_delivery": "Envio Telegram",
+        }
+        linhas = ["⏱️ LATÊNCIA RECENTE", "━━━━━━━━━━━━━━━━━━━━"]
+        if not metricas:
+            linhas.append("Ainda não há amostras de latência. As métricas aparecem conforme as fontes são consultadas.")
+        else:
+            for fonte, dados in metricas.items():
+                nome = nomes.get(fonte, fonte)
+                linhas.append(
+                    f"{nome}: p50 {dados['p50_ms']:.0f} ms · "
+                    f"p95 {dados['p95_ms']:.0f} ms · média {dados['average_ms']:.0f} ms "
+                    f"({dados['samples']} amostras)"
+                )
+            linhas.extend([
+                "",
+                "p50/p95 representam a latência observada nas últimas 100 amostras por fonte.",
+                "Chamadas atendidas pelo cache não entram como novas requisições.",
+            ])
+        await enviar_mensagem("\n".join(linhas))
+
     elif texto == "/config":
         await enviar_mensagem(
             "CONFIGURAÇÃO ATUAL\n"
@@ -574,7 +602,8 @@ async def processar_comando(texto):
             "🎛️ CONTROLE DO BOT\n"
             "/start  •  ligar o monitor\n"
             "/stop  •  pausar o monitor\n"
-            "/status  •  saúde e configurações\n\n"
+            "/status  •  saúde e configurações\n"
+            "/latencia  •  p50/p95 das fontes e envios\n\n"
             "🏀 NBA  &  🏈 NFL\n"
             "/nba equipe 1 vs equipe 2\n"
             "/nfl equipe 1 vs equipe 2\n"
@@ -794,17 +823,72 @@ async def supervisionar_tarefa(nome, fabrica):
         await asyncio.sleep(5)
 
 
+def _health_response_for_path(path):
+    """Return a minimal liveness/readiness response without exposing internals."""
+    if path in {"/", "/livez", "/health/live"}:
+        return 200, {"status": "alive"}
+
+    if path in {"/healthz", "/readyz", "/health/ready"}:
+        services = get_services()
+        listener = services.get("telegram_listener")
+        sender = services.get("telegram_sender")
+        history = services.get("alert_history")
+        checks = {
+            "telegram_listener": listener.get("state") if listener else "starting",
+            "telegram_sender": sender.get("state") if sender else "starting",
+            "alert_history": history.get("state") if history else "starting",
+        }
+        ready = (
+            checks["telegram_listener"] == "ok"
+            and checks["telegram_sender"] == "ok"
+            and checks["alert_history"] != "error"
+        )
+        return (200 if ready else 503), {
+            "status": "ready" if ready else "not_ready",
+            "checks": checks,
+        }
+
+    return 404, {"status": "not_found"}
+
+
 async def health_check_handler(reader, writer):
     try:
-        await asyncio.wait_for(reader.readline(), timeout=5)
-        response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nBot is alive"
-        writer.write(response)
+        request_line = await asyncio.wait_for(reader.readline(), timeout=5)
+        try:
+            method, target, _version = request_line.decode("ascii", errors="replace").strip().split(maxsplit=2)
+        except ValueError:
+            status_code, payload = 400, {"status": "bad_request"}
+        else:
+            if method.upper() != "GET":
+                status_code, payload = 405, {"status": "method_not_allowed"}
+            else:
+                path = target.split("?", 1)[0]
+                status_code, payload = _health_response_for_path(path)
+
+        reason = {
+            200: "OK", 400: "Bad Request", 404: "Not Found",
+            405: "Method Not Allowed", 503: "Service Unavailable",
+        }.get(status_code, "Error")
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        headers = (
+            f"HTTP/1.1 {status_code} {reason}\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        writer.write(headers + body)
         await writer.drain()
-    except Exception as e:
-        logger.error("Health check error: %s", e)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Health check connection ended: %s", type(exc).__name__)
     finally:
         writer.close()
-
+        try:
+            await writer.wait_closed()
+        except (AttributeError, OSError, RuntimeError):
+            pass
 
 async def iniciar_servidor_web():
     port = int(os.environ.get("PORT", 8080))
@@ -820,8 +904,8 @@ async def main():
     config.validar_config()
     logger.info(
         "Origem das credenciais: Telegram=%s | Odds API=%s",
-        "variável do Render" if config.TELEGRAM_BOT_TOKEN_FROM_ENV else "fallback legado no código",
-        "variável do Render" if config.ODDS_API_KEY_FROM_ENV else "fallback legado no código",
+        "variável de ambiente" if config.TELEGRAM_BOT_TOKEN_FROM_ENV else "não configurada",
+        "variável de ambiente" if config.ODDS_API_KEY_FROM_ENV else "não configurada",
     )
     carregar_configuracoes()
     inicializar_historico()
@@ -857,6 +941,7 @@ async def main():
             await asyncio.gather(task_monitor, return_exceptions=True)
         await fechar_notificador()
         await fechar_sessao_acesapi()
+        await fechar_sessao_espn()
 
 
 if __name__ == "__main__":

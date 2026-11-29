@@ -14,12 +14,13 @@ import aiohttp
 import config
 from acesapi_config import API_KEY
 from alert_history import reserve_api_credits, refund_api_credits, get_api_usage
-from health_status import set_service
+from health_status import set_service, record_latency
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://mcp.acesapi.com/v1"
 CACHE_TTL_SECONDS = 24 * 60 * 60
+CACHE_MAX_ENTRIES = 512
 _cache = {}
 _request_locks = {}
 _session = None
@@ -67,6 +68,18 @@ def _cache_key(endpoint, payload):
     return endpoint, itens
 
 
+def _store_cache(key, result):
+    """Keep API responses cached without allowing unbounded memory growth."""
+    now = time.monotonic()
+    for cache_key, (created_at, _) in list(_cache.items()):
+        if now - created_at >= CACHE_TTL_SECONDS:
+            _cache.pop(cache_key, None)
+    if key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
+        oldest = min(_cache, key=lambda cache_key: _cache[cache_key][0])
+        _cache.pop(oldest, None)
+    _cache[key] = (now, result)
+
+
 async def _request(endpoint, payload=None):
     if not API_KEY:
         raise AcesAPIError("ACESAPI_API_KEY não configurada no ambiente.")
@@ -104,6 +117,7 @@ async def _request(endpoint, payload=None):
             )
 
         session = await _get_session()
+        request_started = time.monotonic()
         try:
             async with session.post(f"{BASE_URL}/{endpoint}", json=payload) as response:
                 try:
@@ -132,7 +146,7 @@ async def _request(endpoint, payload=None):
                 if not isinstance(result, dict):
                     raise AcesAPIError("Formato inesperado na resposta da AcesAPI.")
 
-                _cache[key] = (time.monotonic(), result)
+                _store_cache(key, result)
                 usage = get_api_usage(
                     "acesapi", config.ACESAPI_MONTHLY_BUDGET,
                     config.ACESAPI_MONTHLY_RESERVE,
@@ -148,6 +162,8 @@ async def _request(endpoint, payload=None):
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             logger.warning("Falha de comunicação com AcesAPI: %s", type(exc).__name__)
             raise AcesAPIError("Não foi possível consultar a AcesAPI agora.") from exc
+        finally:
+            record_latency("acesapi", (time.monotonic() - request_started) * 1000)
 
 
 def _escolher_jogador(players, nome):

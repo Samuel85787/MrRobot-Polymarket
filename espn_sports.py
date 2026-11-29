@@ -12,6 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from health_status import record_latency
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +26,47 @@ TEAM_CACHE_SECONDS = 24 * 60 * 60
 SCOREBOARD_CACHE_SECONDS = 60
 SCHEDULE_CACHE_SECONDS = 10 * 60
 REQUEST_TIMEOUT = 15
+CACHE_MAX_ENTRIES = 1024
 
 _cache = {}
 _locks = {}
 _request_lock = asyncio.Lock()
 _last_request_at = 0.0
+_session = None
 
 
 class SportsDataError(Exception):
     """Erro recuperável ao consultar os feeds esportivos."""
+
+
+async def _get_session():
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT, connect=6),
+            headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"},
+        )
+    return _session
+
+
+async def fechar_sessao():
+    global _session
+    if _session is not None and not _session.closed:
+        await _session.close()
+    _session = None
+
+
+def _store_cache(cache_key, data, ttl):
+    """Store a bounded cache entry and evict expired/oldest records."""
+    now = time.monotonic()
+    for key, item in list(_cache.items()):
+        item_ttl = item[2] if len(item) > 2 else ttl
+        if now - item[0] >= item_ttl:
+            _cache.pop(key, None)
+    if cache_key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
+        oldest = min(_cache, key=lambda key: _cache[key][0])
+        _cache.pop(oldest, None)
+    _cache[cache_key] = (now, data, ttl)
 
 
 def _norm(value):
@@ -48,56 +81,65 @@ async def _get(path, params=None, ttl=SCHEDULE_CACHE_SECONDS):
     cache_key = (path, tuple(sorted((str(k), str(v)) for k, v in params.items())))
     now = time.monotonic()
     cached = _cache.get(cache_key)
-    if cached and now - cached[0] < ttl:
-        return cached[1]
+    if cached:
+        cached_ttl = cached[2] if len(cached) > 2 else ttl
+        if now - cached[0] < cached_ttl:
+            return cached[1]
+        _cache.pop(cache_key, None)
 
     lock = _locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
         now = time.monotonic()
         cached = _cache.get(cache_key)
-        if cached and now - cached[0] < ttl:
-            return cached[1]
+        if cached:
+            cached_ttl = cached[2] if len(cached) > 2 else ttl
+            if now - cached[0] < cached_ttl:
+                return cached[1]
+            _cache.pop(cache_key, None)
 
-        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT, connect=6)
-        headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+        session = await _get_session()
         url = f"{BASE}/{path.lstrip('/')}"
+        request_started = None
         try:
             async with _request_lock:
                 wait = 0.35 - (time.monotonic() - _last_request_at)
                 if wait > 0:
                     await asyncio.sleep(wait)
-                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                    async with session.get(url, params=params) as response:
-                        _last_request_at = time.monotonic()
-                        if response.status == 403:
-                            raise SportsDataError(
-                                "A ESPN recusou temporariamente o acesso ao feed público (HTTP 403)."
-                            )
-                        if response.status == 404:
-                            raise SportsDataError("A ESPN não encontrou esse recurso.")
-                        if response.status == 429:
-                            raise SportsDataError(
-                                "A ESPN aplicou uma limitação temporária. Tente novamente mais tarde."
-                            )
-                        if response.status >= 500:
-                            raise SportsDataError(
-                                f"O feed da ESPN está instável (HTTP {response.status})."
-                            )
-                        if response.status != 200:
-                            raise SportsDataError(f"Feed ESPN respondeu HTTP {response.status}.")
-                        try:
-                            data = await response.json(content_type=None)
-                        except (ValueError, aiohttp.ContentTypeError) as exc:
-                            raise SportsDataError("A ESPN retornou uma resposta inválida.") from exc
+                request_started = time.monotonic()
+                async with session.get(url, params=params) as response:
+                    _last_request_at = time.monotonic()
+                    if response.status == 403:
+                        raise SportsDataError(
+                            "A ESPN recusou temporariamente o acesso ao feed público (HTTP 403)."
+                        )
+                    if response.status == 404:
+                        raise SportsDataError("A ESPN não encontrou esse recurso.")
+                    if response.status == 429:
+                        raise SportsDataError(
+                            "A ESPN aplicou uma limitação temporária. Tente novamente mais tarde."
+                        )
+                    if response.status >= 500:
+                        raise SportsDataError(
+                            f"O feed da ESPN está instável (HTTP {response.status})."
+                        )
+                    if response.status != 200:
+                        raise SportsDataError(f"Feed ESPN respondeu HTTP {response.status}.")
+                    try:
+                        data = await response.json(content_type=None)
+                    except (ValueError, aiohttp.ContentTypeError) as exc:
+                        raise SportsDataError("A ESPN retornou uma resposta inválida.") from exc
         except SportsDataError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             logger.warning("Falha no feed ESPN %s: %s", path, type(exc).__name__)
             raise SportsDataError("Não foi possível acessar os dados esportivos agora.") from exc
+        finally:
+            if request_started is not None:
+                record_latency("espn", (time.monotonic() - request_started) * 1000)
 
         if not isinstance(data, dict):
             raise SportsDataError("Formato inesperado recebido do feed ESPN.")
-        _cache[cache_key] = (time.monotonic(), data)
+        _store_cache(cache_key, data, ttl)
         return data
 
 

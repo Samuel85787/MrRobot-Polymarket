@@ -1,9 +1,11 @@
 import asyncio
 import json
 import unittest
+from collections import deque
 
 import health_status
 from clob_websocket import PolymarketMonitor
+from unittest.mock import patch
 
 
 class FakeWebSocket:
@@ -105,6 +107,42 @@ class ClobMonitorQueueTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([item[0] for item in enviados], ["whale", "spike"])
         self.assertTrue(all(item[1] >= 0 for item in enviados))
+
+    async def test_full_primary_queue_uses_bounded_urgent_overflow(self):
+        monitor = PolymarketMonitor([])
+        monitor.alert_queue = asyncio.PriorityQueue(maxsize=1)
+        monitor.urgent_overflow_maxsize = 1
+        enviados = []
+
+        async def fake_send(name, latency_ms=None):
+            enviados.append(name)
+            return True
+
+        with patch("clob_websocket.release_cooldown"):
+            self.assertTrue(monitor.enfileirar_alerta(
+                "spike_primary", 1, fake_send, ("spike",)
+            ))
+            self.assertTrue(monitor.enfileirar_alerta(
+                "whale_urgent_1", 0, fake_send, ("whale-1",)
+            ))
+            # The emergency deque is bounded; excess alerts are rejected cleanly.
+            self.assertFalse(monitor.enfileirar_alerta(
+                "whale_urgent_2", 0, fake_send, ("whale-2",)
+            ))
+
+        self.assertEqual(len(monitor.urgent_overflow), 1)
+        self.assertEqual(monitor.whale_overflow_skipped, 1)
+        self.assertNotIn("whale_urgent_2", monitor.pending_alerts)
+
+        worker = asyncio.create_task(monitor.processar_fila_alertas())
+        try:
+            await asyncio.wait_for(monitor.join_alerts(), timeout=1)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+        self.assertEqual(enviados, ["whale-1", "spike"])
+        self.assertEqual(monitor.urgent_overflow, deque())
 
     def test_latency_metrics_separate_queue_wait_from_end_to_end_delivery(self):
         monitor = PolymarketMonitor([])

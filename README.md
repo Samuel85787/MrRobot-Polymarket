@@ -53,6 +53,12 @@ Bot em Python para acompanhar movimentações em mercados da Polymarket, emitir 
 
 No Render, configure essas variáveis na seção **Environment** do serviço. Não coloque segredos em arquivos versionados.
 
+## Persistência no Render gratuito
+
+O histórico usa SQLite local por padrão (alert_history.db). No Render Free, o sistema de arquivos é efêmero: o banco local pode ser apagado em suspensão, reinicialização ou novo deploy. Portanto, o histórico, cooldowns e contadores locais de consumo **não devem ser considerados armazenamento permanente** nesse plano.
+
+Não foi habilitado disco persistente nem banco pago. Para tornar esses dados duráveis será necessário configurar um banco externo gratuito/pago e adaptar a conexão; isso não está ativado por padrão nesta versão.
+
 ## Testes
 
 Execute a suíte com:

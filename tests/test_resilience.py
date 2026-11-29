@@ -3,6 +3,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import gamma_api
+import espn_sports
+import tennis_api
 from clob_websocket import PolymarketMonitor
 from sports_score_checker import armazenar_update, obter_placar
 
@@ -42,6 +44,52 @@ class ResilienceTests(unittest.TestCase):
                 gamma_api._get_json_with_retry(session, "https://example.test", {}, "NBA")
             )
         self.assertEqual(result, [{"id": "market-1"}])
+
+class CacheAndSessionTests(unittest.IsolatedAsyncioTestCase):
+    def test_espn_cache_is_bounded(self):
+        with patch.object(espn_sports, "_cache", {}), \
+             patch.object(espn_sports, "CACHE_MAX_ENTRIES", 2):
+            espn_sports._store_cache("one", {"value": 1}, 60)
+            espn_sports._store_cache("two", {"value": 2}, 60)
+            espn_sports._store_cache("three", {"value": 3}, 60)
+            self.assertEqual(len(espn_sports._cache), 2)
+            self.assertNotIn("one", espn_sports._cache)
+            self.assertIn("three", espn_sports._cache)
+
+    def test_tennis_cache_is_bounded(self):
+        with patch.object(tennis_api, "_cache", {}), \
+             patch.object(tennis_api, "CACHE_MAX_ENTRIES", 2):
+            tennis_api._store_cache("one", {"value": 1})
+            tennis_api._store_cache("two", {"value": 2})
+            tennis_api._store_cache("three", {"value": 3})
+            self.assertEqual(len(tennis_api._cache), 2)
+            self.assertNotIn("one", tennis_api._cache)
+            self.assertIn("three", tennis_api._cache)
+
+    async def test_espn_reuses_one_http_session_and_closes_it(self):
+        class FakeSession:
+            def __init__(self, **kwargs):
+                self.closed = False
+
+            async def close(self):
+                self.closed = True
+
+        created = []
+
+        def make_session(**kwargs):
+            session = FakeSession(**kwargs)
+            created.append(session)
+            return session
+
+        with patch.object(espn_sports, "_session", None), \
+             patch.object(espn_sports.aiohttp, "ClientSession", side_effect=make_session):
+            first = await espn_sports._get_session()
+            second = await espn_sports._get_session()
+            self.assertIs(first, second)
+            self.assertEqual(len(created), 1)
+            await espn_sports.fechar_sessao()
+            self.assertTrue(first.closed)
+
 
 class GammaParallelFetchTests(unittest.IsolatedAsyncioTestCase):
     async def test_gamma_fetches_sports_concurrently_within_limit(self):

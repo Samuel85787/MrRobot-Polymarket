@@ -117,6 +117,8 @@ class AlertHistoryTests(unittest.TestCase):
         self.assertIn("settlement_value", columns)
         self.assertIn("pnl_usd", columns)
         self.assertIn("roi_pct", columns)
+        self.assertIn("next_check_at", columns)
+        self.assertIn("resolution_attempts", columns)
 
     def test_simulated_result_accounts_for_fees_and_binary_outcome(self):
         details = {"gross_shares": 200, "net_shares": 198, "fee_usd": 0.9}
@@ -206,6 +208,135 @@ class AlertHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(row["pnl_usd"], 35.135)
         self.assertAlmostEqual(row["roi_pct"], 35.135)
         self.assertIsNotNone(row["resolved_at"])
+
+    def test_resolution_retry_schedule_uses_progressive_backoff(self):
+        self.assertEqual(alert_history._resolution_retry_delay(1), 300)
+        self.assertEqual(alert_history._resolution_retry_delay(2), 900)
+        self.assertEqual(alert_history._resolution_retry_delay(3), 1800)
+        self.assertEqual(alert_history._resolution_retry_delay(99), 21600)
+
+    def test_resolution_fetches_each_market_once_for_multiple_alerts(self):
+        market = {"id": "market-batched", "_sport": "NBA"}
+        alert_history.record_alert(
+            "odds_value", "EV líquido", market, token_id="batch-yes",
+            entry_price=0.4, stake_usd=10,
+        )
+        alert_history.record_alert(
+            "odds_value", "EV líquido", market, token_id="batch-no",
+            entry_price=0.6, stake_usd=10,
+        )
+        payload = {
+            "closed": True,
+            "clobTokenIds": ["batch-yes", "batch-no"],
+            "outcomes": ["Yes", "No"],
+            "outcomePrices": ["1", "0"],
+        }
+
+        class FakeResponse:
+            status = 200
+            headers = {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def json(self):
+                return payload
+
+        class FakeSession:
+            calls = 0
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            def get(self, url):
+                self.calls += 1
+                return FakeResponse()
+
+        session = FakeSession()
+        with patch.object(alert_history.aiohttp, "ClientSession", return_value=session):
+            updated = asyncio.run(alert_history.update_resolutions())
+
+        self.assertEqual(session.calls, 1)
+        self.assertEqual(updated, 2)
+        with alert_history._connection() as db:
+            rows = db.execute(
+                "SELECT won, resolved_at, next_check_at FROM alerts "
+                "WHERE market_id = 'market-batched' ORDER BY token_id"
+            ).fetchall()
+        self.assertEqual([row["won"] for row in rows], [0, 1])
+        self.assertTrue(all(row["resolved_at"] is not None for row in rows))
+        self.assertTrue(all(row["next_check_at"] is None for row in rows))
+
+    def test_open_markets_are_rescheduled_and_not_polled_before_due(self):
+        market = {"id": "market-open"}
+        alert_history.record_alert(
+            "odds_value", "EV líquido", market, token_id="open-token",
+            entry_price=0.5, stake_usd=10,
+        )
+        payload = {"closed": False}
+
+        class FakeResponse:
+            status = 200
+            headers = {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def json(self):
+                return payload
+
+        class FakeSession:
+            def __init__(self):
+                self.calls = 0
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            def get(self, url):
+                self.calls += 1
+                return FakeResponse()
+
+        first = FakeSession()
+        with patch.object(alert_history.time, "time", return_value=1000),              patch.object(alert_history.aiohttp, "ClientSession", return_value=first):
+            self.assertEqual(asyncio.run(alert_history.update_resolutions()), 0)
+        self.assertEqual(first.calls, 1)
+
+        with alert_history._connection() as db:
+            row = db.execute(
+                "SELECT next_check_at, resolution_attempts FROM alerts "
+                "WHERE token_id = 'open-token'"
+            ).fetchone()
+        self.assertEqual(row["next_check_at"], 1300)
+        self.assertEqual(row["resolution_attempts"], 1)
+
+        not_due = FakeSession()
+        with patch.object(alert_history.time, "time", return_value=1299),              patch.object(alert_history.aiohttp, "ClientSession", return_value=not_due):
+            self.assertEqual(asyncio.run(alert_history.update_resolutions()), 0)
+        self.assertEqual(not_due.calls, 0)
+
+        due = FakeSession()
+        with patch.object(alert_history.time, "time", return_value=1300),              patch.object(alert_history.aiohttp, "ClientSession", return_value=due):
+            self.assertEqual(asyncio.run(alert_history.update_resolutions()), 0)
+        self.assertEqual(due.calls, 1)
+        with alert_history._connection() as db:
+            row = db.execute(
+                "SELECT next_check_at, resolution_attempts FROM alerts "
+                "WHERE token_id = 'open-token'"
+            ).fetchone()
+        self.assertEqual(row["next_check_at"], 2200)
+        self.assertEqual(row["resolution_attempts"], 2)
 
     def test_backtest_includes_partial_settlement_without_calling_it_a_win(self):
         market = {"id": "market-half", "_sport": "NFL"}

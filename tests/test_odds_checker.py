@@ -254,6 +254,19 @@ class OddsMatchingTests(unittest.TestCase):
             )
         )
 
+    def test_rejects_same_day_match_when_start_times_are_too_far_apart(self):
+        market = {
+            "question": "Boston Celtics vs Los Angeles Lakers",
+            "outcomes": ["Yes", "No"],
+            "startDate": "2026-11-25T09:00:00Z",
+        }
+        self.assertFalse(
+            teams_match(
+                "Boston Celtics", "Los Angeles Lakers",
+                market["question"], market, "2026-11-25T22:00:00Z",
+            )
+        )
+
     def test_rejects_same_teams_on_a_different_date(self):
         market = {
             "question": "Boston Celtics vs Los Angeles Lakers",

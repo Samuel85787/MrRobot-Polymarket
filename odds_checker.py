@@ -11,8 +11,8 @@ import aiohttp
 import config
 from market_context import formatar_contexto_mercado
 from telegram_notifier import send_alert
-from alert_history import record_alert
-from health_status import set_service
+from alert_history import record_alert, claim_cooldown, release_cooldown
+from health_status import set_service, record_latency
 from signal_quality import classificar_qualidade_odds
 from telegram_ui import multiplicador_bruto_contrato
 from sports_score_checker import obter_placar_mercado
@@ -217,6 +217,7 @@ async def discover_supported_sports(session, force=False):
     # /sports é gratuito; o cache reduz espera e chamadas redundantes.
     url = f"{ODDS_API_BASE}/sports/"
     params = {"apiKey": config.ODDS_API_KEY, "all": "true"}
+    request_started = time.monotonic()
     try:
         async with session.get(url, params=params) as resp:
             atualizar_quota(resp.headers)
@@ -258,6 +259,8 @@ async def discover_supported_sports(session, force=False):
         set_service("odds_api", "error", type(exc).__name__)
         logger.warning("Falha ao descobrir esportes na Odds API: %s", type(exc).__name__)
         return list(_sports_cache)
+    finally:
+        record_latency("odds_api_discovery", (time.monotonic() - request_started) * 1000)
 
 
 
@@ -431,10 +434,8 @@ def teams_match(home_team, away_team, question, pm_market=None, commence_time=No
     if not market_time or not game_time:
         return False
 
-    # Jogos no mesmo dia UTC podem ter horários de início diferentes entre
-    # provedores. Para datas diferentes, só tolera uma virada de dia próxima.
-    if market_time.date() == game_time.date():
-        return True
+    # Tolera diferenças entre provedores, mas nunca associa jogos do mesmo
+    # dia com horários muito distantes.
     return abs((market_time - game_time).total_seconds()) <= 6 * 60 * 60
 
 
@@ -553,6 +554,7 @@ async def check_sport_arbitrage(session, sport_key, sport_name, pm_markets):
         "markets": "h2h",
         "oddsFormat": "decimal",
     }
+    request_started = time.monotonic()
     try:
         async with session.get(url, params=params) as resp:
             atualizar_quota(resp.headers)
@@ -578,6 +580,8 @@ async def check_sport_arbitrage(session, sport_key, sport_name, pm_markets):
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
         set_service("odds_api", "error", f"{sport_name}: {type(exc).__name__}")
         logger.warning("Falha ao consultar %s: %s", sport_name, type(exc).__name__)
+    finally:
+        record_latency("odds_api", (time.monotonic() - request_started) * 1000)
 
 
 async def process_game(game, pm_markets, sport_name, session=None):
@@ -806,6 +810,14 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
         last_alert = _last_odds_alert.get(key)
         if last_alert is not None and now - last_alert < config.ODDS_COOLDOWN_SECONDS:
             continue
+
+        # Reserva persistente evita duplicidade após reiniciar o processo.
+        cooldown_key = f"odds:{key}"
+        cooldown_claimed = claim_cooldown(cooldown_key, config.ODDS_COOLDOWN_SECONDS)
+        if cooldown_claimed is False:
+            _last_odds_alert[key] = now
+            continue
+
         analise_tenis = None
         esporte = str(pm_market.get("_sport") or pm_market.get("sport") or "")
         if esporte in ("Tênis ATP", "Tênis WTA") and _eh_pre_jogo(game):
@@ -825,6 +837,10 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
                     # A referência da Pinnacle é comparada ao Elo, mas não substituída.
                     analise_tenis["reference_prob"] = fair_prob
                     analise_tenis["selected_player"] = info["name"]
+            except asyncio.CancelledError:
+                if cooldown_claimed is True:
+                    release_cooldown(cooldown_key)
+                raise
             except AcesAPIError as exc:
                 logger.warning("AcesAPI indisponível para análise pré-jogo: %s", exc)
             except Exception as exc:
@@ -841,18 +857,30 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
                         home_team, away_team, analise_sports.get("status"),
                     )
                     analise_sports = None
+            except asyncio.CancelledError:
+                if cooldown_claimed is True:
+                    release_cooldown(cooldown_key)
+                raise
             except SportsDataError as exc:
                 logger.warning("Feed ESPN indisponível para análise %s: %s", sport_api, exc)
             except Exception as exc:
                 logger.warning("Falha na análise ESPN (%s): %s", sport_api, type(exc).__name__)
 
-        enviado = await send_arbitrage_alert(
-            game, info, info["odds"], fair_prob, ev_data, pm_market, token_id,
-            tennis_analysis=analise_tenis,
-            sports_analysis=analise_sports,
-        )
+        try:
+            enviado = await send_arbitrage_alert(
+                game, info, info["odds"], fair_prob, ev_data, pm_market, token_id,
+                tennis_analysis=analise_tenis,
+                sports_analysis=analise_sports,
+            )
+        except asyncio.CancelledError:
+            if cooldown_claimed is True:
+                release_cooldown(cooldown_key)
+            raise
+
         if enviado:
             _last_odds_alert[key] = now
+        elif cooldown_claimed is True:
+            release_cooldown(cooldown_key)
 
 
 def find_pm_price(pm_market, target_side, yes_side, home_team, away_team):

@@ -47,6 +47,8 @@ def initialize():
                 details TEXT,
                 resolved_at REAL,
                 won INTEGER,
+                next_check_at REAL,
+                resolution_attempts INTEGER NOT NULL DEFAULT 0,
                 settlement_value REAL,
                 pnl_usd REAL,
                 roi_pct REAL,
@@ -82,6 +84,12 @@ def initialize():
         )
         # Migração aditiva: mantém bancos SQLite já existentes compatíveis.
         columns = {row["name"] for row in db.execute("PRAGMA table_info(alerts)")}
+        if "next_check_at" not in columns:
+            db.execute("ALTER TABLE alerts ADD COLUMN next_check_at REAL")
+        if "resolution_attempts" not in columns:
+            db.execute(
+                "ALTER TABLE alerts ADD COLUMN resolution_attempts INTEGER NOT NULL DEFAULT 0"
+            )
         if "settlement_value" not in columns:
             db.execute("ALTER TABLE alerts ADD COLUMN settlement_value REAL")
         if "pnl_usd" not in columns:
@@ -90,6 +98,11 @@ def initialize():
             db.execute("ALTER TABLE alerts ADD COLUMN roi_pct REAL")
         if "sport" not in columns:
             db.execute("ALTER TABLE alerts ADD COLUMN sport TEXT")
+        # Criar o índice depois das migrações permite abrir bancos SQLite antigos.
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alerts_resolution_due "
+            "ON alerts(resolved_at, next_check_at, market_id)"
+        )
 
 
 def get_state(key, default=None):
@@ -594,74 +607,170 @@ def get_sport_ranking(days=30, min_samples=3):
     return ranking
 
 
+
+RESOLUTION_RETRY_DELAYS_SECONDS = (300, 900, 1800, 3600, 7200, 21600)
+RESOLUTION_MAX_CONCURRENT_REQUESTS = 5
+
+
+def _resolution_retry_delay(attempts):
+    """Backoff progressivo para não consultar repetidamente mercados ainda abertos."""
+    index = max(0, min(int(attempts) - 1, len(RESOLUTION_RETRY_DELAYS_SECONDS) - 1))
+    return RESOLUTION_RETRY_DELAYS_SECONDS[index]
+
+
+def _schedule_resolution_retry(rows, retry_after=None, now=None):
+    timestamp = float(time.time() if now is None else now)
+    updates = []
+    for row in rows:
+        attempts = int(row["resolution_attempts"] or 0) + 1
+        delay = _resolution_retry_delay(attempts)
+        if retry_after is not None:
+            try:
+                provider_delay = float(retry_after)
+                if provider_delay > 0:
+                    delay = min(max(delay, provider_delay), RESOLUTION_RETRY_DELAYS_SECONDS[-1])
+            except (TypeError, ValueError):
+                pass
+        updates.append((timestamp + delay, row["id"]))
+    if not updates:
+        return
+    with _connection() as db:
+        db.executemany(
+            """UPDATE alerts
+               SET next_check_at = ?, resolution_attempts = resolution_attempts + 1
+               WHERE id = ? AND resolved_at IS NULL""",
+            updates,
+        )
+
+
+def _json_list(value):
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError):
+            return []
+    return []
+
+
 async def update_resolutions(limit=100):
-    """Consulta mercados pendentes na Gamma e marca o resultado do token alertado."""
+    """Atualiza alertas encerrados com backoff e uma consulta por mercado único."""
+    try:
+        batch_limit = max(1, min(int(limit), 500))
+    except (TypeError, ValueError):
+        batch_limit = 100
+
+    now = time.time()
     with _connection() as db:
         rows = db.execute("""
-            SELECT id, market_id, token_id, alert_type, entry_price, stake_usd, details
+            SELECT id, market_id, token_id, alert_type, entry_price, stake_usd,
+                   details, resolution_attempts
             FROM alerts
-            WHERE token_id IS NOT NULL AND resolved_at IS NULL AND market_id IS NOT NULL
-            ORDER BY created_at ASC LIMIT ?
-        """, (int(limit),)).fetchall()
+            WHERE token_id IS NOT NULL
+              AND resolved_at IS NULL
+              AND market_id IS NOT NULL
+              AND COALESCE(next_check_at, 0) <= ?
+            ORDER BY COALESCE(next_check_at, created_at) ASC, created_at ASC
+            LIMIT ?
+        """, (now, batch_limit)).fetchall()
+
     if not rows:
         return 0
 
+    # Um mercado pode ter vários alertas/tokens. Baixamos o resultado uma só vez.
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(str(row["market_id"]), []).append(row)
+
     timeout = aiohttp.ClientTimeout(total=20, connect=8)
+    semaphore = asyncio.Semaphore(RESOLUTION_MAX_CONCURRENT_REQUESTS)
+
+    async def fetch_market(session, market_id, market_rows):
+        async with semaphore:
+            try:
+                url = f"{config.GAMMA_BASE_URL}/markets/{market_id}"
+                async with session.get(url) as response:
+                    if response.status != 200:
+                        retry_after = getattr(response, "headers", {}).get("Retry-After")
+                        return market_id, market_rows, response.status, None, retry_after
+                    payload = await response.json()
+                    if not isinstance(payload, dict):
+                        return market_id, market_rows, response.status, None, None
+                    return market_id, market_rows, response.status, payload, None
+            except asyncio.CancelledError:
+                raise
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, OSError) as exc:
+                logger.warning(
+                    "Falha ao consultar mercado %s para resolução: %s",
+                    market_id, type(exc).__name__,
+                )
+                return market_id, market_rows, None, None, None
+
     resolved = 0
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        for row in rows:
+        fetched = await asyncio.gather(*(
+            fetch_market(session, market_id, market_rows)
+            for market_id, market_rows in grouped.items()
+        ))
+
+    for market_id, market_rows, status, market, retry_after in fetched:
+        if status != 200 or not isinstance(market, dict):
+            _schedule_resolution_retry(market_rows, retry_after=retry_after)
+            continue
+
+        closed_value = market.get("closed")
+        closed = (
+            closed_value is True
+            or str(closed_value).strip().lower() in {"true", "1", "yes"}
+        )
+        if not closed:
+            _schedule_resolution_retry(market_rows)
+            continue
+
+        tokens = [str(token) for token in _json_list(market.get("clobTokenIds"))]
+        prices = _json_list(market.get("outcomePrices"))
+        unresolved = []
+
+        for row in market_rows:
             try:
-                url = f"{config.GAMMA_BASE_URL}/markets/{row['market_id']}"
-                async with session.get(url) as response:
-                    if response.status == 404:
-                        continue
-                    if response.status != 200:
-                        continue
-                    market = await response.json()
-                if not isinstance(market, dict) or not market.get("closed"):
-                    continue
-                tokens = market.get("clobTokenIds") or []
-                outcomes = market.get("outcomes") or []
-                prices = market.get("outcomePrices") or []
-                if isinstance(tokens, str):
-                    tokens = json.loads(tokens)
-                if isinstance(outcomes, str):
-                    outcomes = json.loads(outcomes)
-                if isinstance(prices, str):
-                    prices = json.loads(prices)
-                try:
-                    index = [str(token) for token in tokens].index(str(row["token_id"]))
-                    final_price = float(prices[index])
-                except (ValueError, TypeError, IndexError, KeyError):
-                    continue
-                final_price = _finite_or_none(final_price)
-                if final_price is None or not 0 <= final_price <= 1:
-                    continue
-                # Só aceita liquidação final binária ou o empate 50/50 conhecido;
-                # outros preços intermediários podem ser estados não definitivos.
-                if final_price >= 0.99:
-                    settlement_value = 1.0
-                    won = 1
-                elif final_price <= 0.01:
-                    settlement_value = 0.0
-                    won = 0
-                elif 0.49 <= final_price <= 0.51:
-                    settlement_value = 0.5
-                    won = None
-                else:
-                    continue
-                pnl, roi = simulated_result(
-                    row["alert_type"], row["entry_price"], row["stake_usd"],
-                    row["details"], settlement_value,
+                index = tokens.index(str(row["token_id"]))
+                final_price = _finite_or_none(prices[index])
+            except (ValueError, TypeError, IndexError, KeyError):
+                unresolved.append(row)
+                continue
+
+            if final_price is None or not 0 <= final_price <= 1:
+                unresolved.append(row)
+                continue
+
+            # Só aceita liquidação final binária ou empate/void 50/50 conhecido.
+            if final_price >= 0.99:
+                settlement_value, won = 1.0, 1
+            elif final_price <= 0.01:
+                settlement_value, won = 0.0, 0
+            elif 0.49 <= final_price <= 0.51:
+                settlement_value, won = 0.5, None
+            else:
+                unresolved.append(row)
+                continue
+
+            pnl, roi = simulated_result(
+                row["alert_type"], row["entry_price"], row["stake_usd"],
+                row["details"], settlement_value,
+            )
+            with _connection() as db:
+                cursor = db.execute(
+                    """UPDATE alerts
+                       SET resolved_at = ?, won = ?, settlement_value = ?,
+                           pnl_usd = ?, roi_pct = ?, next_check_at = NULL
+                       WHERE id = ? AND resolved_at IS NULL""",
+                    (time.time(), won, settlement_value, pnl, roi, row["id"]),
                 )
-                with _connection() as db:
-                    cursor = db.execute(
-                        """UPDATE alerts
-                           SET resolved_at = ?, won = ?, settlement_value = ?, pnl_usd = ?, roi_pct = ?
-                           WHERE id = ? AND resolved_at IS NULL""",
-                        (time.time(), won, settlement_value, pnl, roi, row["id"]),
-                    )
-                    resolved += cursor.rowcount
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, OSError) as exc:
-                logger.warning("Falha ao atualizar resultado do alerta %s: %s", row["id"], type(exc).__name__)
+                resolved += cursor.rowcount
+
+        if unresolved:
+            _schedule_resolution_retry(unresolved)
+
     return resolved

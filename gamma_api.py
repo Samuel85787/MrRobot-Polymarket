@@ -2,10 +2,11 @@ import asyncio
 import json
 import logging
 import random
+import time
 
 import aiohttp
 import config
-from health_status import set_service
+from health_status import set_service, record_latency
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +105,11 @@ async def _fetch_sport_markets(session, semaphore, esporte, tag):
                 "liquidity_num_min": 500,
             }
 
+            request_started = time.monotonic()
             lote = await _get_json_with_retry(
                 session, config.GAMMA_BASE_URL + "/markets", params, esporte
             )
+            record_latency("gamma_api", (time.monotonic() - request_started) * 1000)
             if lote is None or not isinstance(lote, list):
                 logger.warning("Consulta Gamma incompleta para %s; mantendo snapshot anterior", esporte)
                 return esporte, list(encontrados.values()), consultas_ok, False
