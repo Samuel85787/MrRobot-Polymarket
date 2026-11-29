@@ -58,7 +58,7 @@ No Render, configure essas variáveis na seção **Environment** do serviço. N�
 
 ## Economia dos créditos AcesAPI
 
-A análise automática de tênis em alertas Odds Value fica **desativada por padrão** (`ACESAPI_AUTO_ANALYSIS_ENABLED=False`). Os comandos manuais `/tenis`, `/h2h` e `/prejogo` continuam disponíveis. Uma análise pré-jogo completa pode custar até 15 créditos sem cache.
+A análise automática de tênis em alertas Odds Value fica **desativada por padrão** (`ACESAPI_AUTO_ANALYSIS_ENABLED=False`). Para a The Odds API, a meta padrão de uso é 50% da franquia (250 de 500 créditos), alterável por `ODDS_API_TARGET_USAGE_RATIO`. Os comandos manuais `/tenis`, `/h2h` e `/prejogo` continuam disponíveis. Uma análise pré-jogo completa pode custar até 15 créditos sem cache.
 
 O cache das respostas AcesAPI dura 24 horas e normaliza nomes e pares H2H para evitar consultas equivalentes. Para manter cache e orçamento mesmo após reinicializações do Render Free, o projeto suporta Upstash Redis REST opcional.
 
