@@ -111,7 +111,7 @@ def classificar_qualidade_odds(ev_data, minimum_edge_pct, max_spread_pct,
 
 def score_anomalia_preco(change_pct, minimum_change_pct, volume_ratio=None,
                          aligned_flow_ratio=None, aligned_book_imbalance=None,
-                         persistent_trades=0, minimum_score=60):
+                         robust_z=None, persistent_trades=0, minimum_score=60):
     """Score price dislocations using independent market evidence, not outcome probability."""
     try:
         move = abs(float(change_pct))
@@ -121,7 +121,11 @@ def score_anomalia_preco(change_pct, minimum_change_pct, volume_ratio=None,
                 "label": "Dados insuficientes", "evidence": {}}
 
     multiple = move / threshold
-    price_score = min(25, 10 + max(0.0, multiple - 1.0) * 5) if multiple >= 1 else 0
+    price_score = min(15, 5 + max(0.0, multiple - 1.0) * 3.0) if multiple >= 1 else 0
+    robust = _numero(robust_z, -1)
+    robust_score = (
+        10 if robust >= 5 else 6 if robust >= 3 else 0
+    ) if robust >= 0 else 0
 
     volume = _numero(volume_ratio, -1)
     volume_score = (
@@ -148,17 +152,18 @@ def score_anomalia_preco(change_pct, minimum_change_pct, volume_ratio=None,
         flow >= 0.60 if flow >= 0 else False,
         imbalance >= 0.20 if imbalance >= 0 else False,
     ))
-    score = min(100, int(round(price_score + volume_score + flow_score + book_score + persistence_score)))
+    score = min(100, int(round(price_score + robust_score + volume_score + flow_score + book_score + persistence_score)))
     confirmed = score >= max(1, int(minimum_score)) and persistence >= 3 and evidence_count >= 2
     label = "Anomalia forte" if confirmed and score >= 80 else (
         "Anomalia relevante" if confirmed else "Movimento não confirmado"
     )
     return {
         "score": score, "max_score": 100, "confirmed": confirmed, "label": label,
-        "evidence": {"price": round(price_score, 1), "volume": volume_score,
+        "evidence": {"price": round(price_score, 1), "robust": robust_score, "volume": volume_score,
                      "flow": flow_score, "book": book_score, "persistence": persistence_score},
         "volume_ratio": None if volume < 0 else round(volume, 2),
         "aligned_flow_ratio": None if flow < 0 else round(flow, 3),
         "aligned_book_imbalance": None if imbalance < 0 else round(imbalance, 3),
+        "robust_z": None if robust < 0 else round(robust, 2),
         "persistent_trades": persistence, "independent_evidence": evidence_count,
     }
