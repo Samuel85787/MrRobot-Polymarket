@@ -545,5 +545,76 @@ class OddsQuotaTests(unittest.TestCase):
 
 
 
+class OddsConsensusTests(unittest.TestCase):
+    def _bookmaker(self, key, now, home_odds, away_odds, age=15):
+        last_update = datetime.fromtimestamp(now - age, timezone.utc).isoformat()
+        return {
+            "key": key,
+            "markets": [{
+                "key": "h2h",
+                "last_update": last_update,
+                "outcomes": [
+                    {"name": "Boston Celtics", "price": home_odds},
+                    {"name": "Los Angeles Lakers", "price": away_odds},
+                ],
+            }],
+        }
+
+    def test_consensus_uses_fresh_pinnacle_and_independent_bookmaker(self):
+        now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc).timestamp()
+        game = {
+            "bookmakers": [
+                self._bookmaker("pinnacle", now, 1.50, 2.50),
+                self._bookmaker("bet365", now, 1.55, 2.45),
+                self._bookmaker("other", now, 1.45, 2.60, age=1200),
+            ]
+        }
+        with patch.object(odds_checker.config, "ODDS_API_MAX_REFERENCE_AGE_SECONDS", 600), \\
+             patch.object(odds_checker.config, "ODDS_API_MIN_BOOKMAKERS", 2), \\
+             patch.object(odds_checker.config, "ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT", 8.0):
+            result = odds_checker.calcular_consenso_bookmakers(
+                game, "Boston Celtics", "Los Angeles Lakers", now=now
+            )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["home"]["source_count"], 2)
+        self.assertEqual(result["home"]["sources"], ["bet365", "pinnacle"])
+        self.assertAlmostEqual(result["home"]["pinnacle_prob"], 0.625)
+        self.assertAlmostEqual(result["home"]["consensus_prob"], 0.61875)
+        self.assertLessEqual(result["home"]["reference_age_max_seconds"], 600)
+
+    def test_consensus_requires_pinnacle_and_minimum_independent_source(self):
+        now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc).timestamp()
+        game = {"bookmakers": [self._bookmaker("bet365", now, 1.5, 2.5)]}
+        with patch.object(odds_checker.config, "ODDS_API_MIN_BOOKMAKERS", 2):
+            self.assertIsNone(odds_checker.calcular_consenso_bookmakers(
+                game, "Boston Celtics", "Los Angeles Lakers", now=now
+            ))
+
+    def test_consensus_rejects_large_bookmaker_disagreement(self):
+        now = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc).timestamp()
+        game = {
+            "bookmakers": [
+                self._bookmaker("pinnacle", now, 1.10, 8.0),
+                self._bookmaker("bet365", now, 2.50, 1.50),
+            ]
+        }
+        with patch.object(odds_checker.config, "ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT", 8.0):
+            self.assertIsNone(odds_checker.calcular_consenso_bookmakers(
+                game, "Boston Celtics", "Los Angeles Lakers", now=now
+            ))
+
+    def test_market_matching_requires_both_participants_to_be_identified(self):
+        market = {
+            "question": "Will Boston Celtics win?",
+            "outcomes": ["Yes", "No"],
+            "startDate": "2026-11-30T15:00:00Z",
+        }
+        self.assertFalse(teams_match(
+            "Boston Celtics", "Los Angeles Lakers",
+            market["question"], market, "2026-11-30T15:00:00Z"
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
