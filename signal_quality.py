@@ -107,3 +107,58 @@ def classificar_qualidade_odds(ev_data, minimum_edge_pct, max_spread_pct,
         label = "No limite dos filtros"
 
     return {"label": label, "score": score, "max_score": 7}
+
+
+def score_anomalia_preco(change_pct, minimum_change_pct, volume_ratio=None,
+                         aligned_flow_ratio=None, aligned_book_imbalance=None,
+                         persistent_trades=0, minimum_score=60):
+    """Score price dislocations using independent market evidence, not outcome probability."""
+    try:
+        move = abs(float(change_pct))
+        threshold = max(0.0001, abs(float(minimum_change_pct)))
+    except (TypeError, ValueError):
+        return {"score": 0, "max_score": 100, "confirmed": False,
+                "label": "Dados insuficientes", "evidence": {}}
+
+    multiple = move / threshold
+    price_score = min(25, 10 + max(0.0, multiple - 1.0) * 5) if multiple >= 1 else 0
+
+    volume = _numero(volume_ratio, -1)
+    volume_score = (
+        30 if volume >= 5 else 22 if volume >= 3 else
+        14 if volume >= 2 else 7 if volume >= 1.5 else 0
+    ) if volume >= 0 else 0
+
+    flow = _numero(aligned_flow_ratio, -1)
+    flow_score = (
+        20 if flow >= 0.80 else 15 if flow >= 0.70 else
+        10 if flow >= 0.60 else 5 if flow >= 0.55 else 0
+    ) if flow >= 0 else 0
+
+    imbalance = _numero(aligned_book_imbalance, -1)
+    book_score = (
+        15 if imbalance >= 0.60 else 12 if imbalance >= 0.40 else
+        8 if imbalance >= 0.20 else 0
+    ) if imbalance >= 0 else 0
+
+    persistence = max(0, int(persistent_trades or 0))
+    persistence_score = 10 if persistence >= 3 else 0
+    evidence_count = sum((
+        volume >= 2 if volume >= 0 else False,
+        flow >= 0.60 if flow >= 0 else False,
+        imbalance >= 0.20 if imbalance >= 0 else False,
+    ))
+    score = min(100, int(round(price_score + volume_score + flow_score + book_score + persistence_score)))
+    confirmed = score >= max(1, int(minimum_score)) and persistence >= 3 and evidence_count >= 2
+    label = "Anomalia forte" if confirmed and score >= 80 else (
+        "Anomalia relevante" if confirmed else "Movimento não confirmado"
+    )
+    return {
+        "score": score, "max_score": 100, "confirmed": confirmed, "label": label,
+        "evidence": {"price": round(price_score, 1), "volume": volume_score,
+                     "flow": flow_score, "book": book_score, "persistence": persistence_score},
+        "volume_ratio": None if volume < 0 else round(volume, 2),
+        "aligned_flow_ratio": None if flow < 0 else round(flow, 3),
+        "aligned_book_imbalance": None if imbalance < 0 else round(imbalance, 3),
+        "persistent_trades": persistence, "independent_evidence": evidence_count,
+    }
