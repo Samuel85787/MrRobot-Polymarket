@@ -1007,7 +1007,7 @@ async def send_arbitrage_alert(game, info, pinnacle_odds, fair_prob, ev_data, pm
             f"{pm_market.get('_sport') or pm_market.get('sport') or 'Esporte'}",
             f"📌 {info['name']}",
             (
-                f"Pinnacle: {odd_decimal}  ·  Consenso sem vig: {fair_prob * 100:.1f}%"
+                f"Pinnacle (odd decimal): {odd_decimal}  ·  Consenso sem vig: {fair_prob * 100:.1f}%"
                 + (
                     f"  ·  {reference_data['source_count']} casas"
                     f"  ·  dispersão {reference_data['dispersion_pct']:.1f} p.p."
