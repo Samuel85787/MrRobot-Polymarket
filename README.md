@@ -76,7 +76,7 @@ No Render, configure essas variáveis na seção **Environment** do serviço. N�
 ### Radar de anomalias do CLOB
 
 - Uma oscilação só vira alerta de anomalia quando supera o limiar de preço e há pelo menos 10 minutos de observação local.
-- A pontuação (0–100) combina magnitude do movimento, volume recente versus referência, fluxo comprador/vendedor alinhado, desequilíbrio da profundidade e persistência.
+- A pontuação (0–100) combina magnitude do movimento, desvio robusto do histórico recente (MAD), volume versus referência, fluxo alinhado, desequilíbrio da profundidade e persistência.
 - São exigidas pelo menos três observações de preço persistentes e duas evidências independentes entre volume, fluxo e livro.
 - O score mede evidência de comportamento anormal do mercado; não é probabilidade de vitória, previsão de resultado nem prova de informação privilegiada.
 - O radar usa dados já recebidos pelo CLOB WebSocket e não chama AcesAPI nem adiciona chamadas pagas.
