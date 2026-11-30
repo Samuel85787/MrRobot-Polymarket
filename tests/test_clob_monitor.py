@@ -219,6 +219,7 @@ class MarketAnomalyConfirmationTests(unittest.TestCase):
         self.assertGreaterEqual(result["score"], 60)
         self.assertGreaterEqual(result["independent_evidence"], 2)
         self.assertEqual(result["direction"], "COMPRA")
+        self.assertIsNotNone(result["robust_z"])
 
     def test_large_move_with_unaligned_flow_and_no_book_is_not_confirmed(self):
         monitor, now = self._seed_monitor("SELL", include_book=False)
