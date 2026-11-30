@@ -53,8 +53,34 @@ Bot em Python para acompanhar movimentações em mercados da Polymarket, emitir 
 | `UPSTASH_REDIS_REST_TOKEN` | Não | Token REST privado do Upstash |
 | `TELEGRAM_USER_ID` | Não | Restringe comandos a um usuário |
 | `AUTO_START` | Não | Inicialização automática do monitor |
+| `ODDS_API_MAX_REFERENCE_AGE_SECONDS` | Não | Idade máxima da cotação de referência (padrão 600 s) |
+| `ODDS_API_MIN_BOOKMAKERS` | Não | Casas frescas mínimas para consenso (padrão 2, incluindo Pinnacle) |
+| `ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT` | Não | Dispersão máxima entre probabilidades sem margem (padrão 8 p.p.) |
+| `ANOMALY_MIN_VOLUME_USD` | Não | Volume mínimo recente para pontuar anomalias (padrão US$ 500) |
+| `ANOMALY_MIN_SCORE` | Não | Pontuação mínima do radar (padrão 60/100) |
+| `ANOMALY_BASELINE_SECONDS` | Não | Janela mínima para construir referência local (padrão 600 s) |
+| `ANOMALY_BOOK_MAX_AGE_SECONDS` | Não | Idade máxima do snapshot de profundidade (padrão 30 s) |
 
 No Render, configure essas variáveis na seção **Environment** do serviço. Não coloque segredos em arquivos versionados.
+
+## Precisão dos sinais e radar de anomalias
+
+### Odds Value com consenso
+
+- A consulta usa a região europeia (`regions=eu`) e considera as casas disponíveis nessa região, mantendo uma única região no pedido da The Odds API.
+- A referência exige Pinnacle e pelo menos uma casa independente, com atualização de mercado nos últimos 10 minutos por padrão.
+- Cada casa tem sua margem removida individualmente; o bot usa a mediana das probabilidades justas. Se a diferença entre as casas ultrapassar 8 pontos percentuais, o sinal é descartado.
+- O evento precisa identificar os dois participantes e passar pela validação temporal antes de comparar preços.
+- O custo não aumenta por adicionar casas dentro da mesma região; a frequência de consulta e a meta mensal de 50% permanecem inalteradas. Consulte a [documentação de odds da The Odds API](https://the-odds-api.com/liveapi/guides/v4/).
+
+### Radar de anomalias do CLOB
+
+- Uma oscilação só vira alerta de anomalia quando supera o limiar de preço e há pelo menos 10 minutos de observação local.
+- A pontuação (0–100) combina magnitude do movimento, volume recente versus referência, fluxo comprador/vendedor alinhado, desequilíbrio da profundidade e persistência.
+- São exigidas pelo menos três observações de preço persistentes e duas evidências independentes entre volume, fluxo e livro.
+- O score mede evidência de comportamento anormal do mercado; não é probabilidade de vitória, previsão de resultado nem prova de informação privilegiada.
+- O radar usa dados já recebidos pelo CLOB WebSocket e não chama AcesAPI nem adiciona chamadas pagas.
+
 
 ## Economia dos créditos AcesAPI
 
