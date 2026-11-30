@@ -569,9 +569,11 @@ class OddsConsensusTests(unittest.TestCase):
                 self._bookmaker("other", now, 1.45, 2.60, age=1200),
             ]
         }
-        with patch.object(odds_checker.config, "ODDS_API_MAX_REFERENCE_AGE_SECONDS", 600), \\
-             patch.object(odds_checker.config, "ODDS_API_MIN_BOOKMAKERS", 2), \\
-             patch.object(odds_checker.config, "ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT", 8.0):
+        with (
+            patch.object(odds_checker.config, "ODDS_API_MAX_REFERENCE_AGE_SECONDS", 600),
+            patch.object(odds_checker.config, "ODDS_API_MIN_BOOKMAKERS", 2),
+            patch.object(odds_checker.config, "ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT", 8.0),
+        ):
             result = odds_checker.calcular_consenso_bookmakers(
                 game, "Boston Celtics", "Los Angeles Lakers", now=now
             )
