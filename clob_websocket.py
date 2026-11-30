@@ -696,7 +696,7 @@ class PolymarketMonitor:
             retorno_atual = multiplicador_bruto_contrato(new_price)
 
             linhas = [
-                f"🚨 ANOMALIA DE PREÇO  ·  {direcao}",
+                f"🚨 ANOMALIA DE PREÇO  ·  PREÇO EM MOVIMENTO  ·  {direcao}",
                 *([f"⚡ Fila: {latency_ms} ms"] if latency_ms is not None else []),
                 *([f"🧭 Radar: {anomaly['score']}/100 · {anomaly['label']}"] if anomaly else []),
                 "━━━━━━━━━━━━━━━━━━━━",
