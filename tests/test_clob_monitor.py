@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+import time
 from collections import deque
 
 import health_status
@@ -177,6 +178,64 @@ class ClobMonitorQueueTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("whale_failed", monitor.pending_alerts)
         self.assertNotIn("whale_failed", monitor.last_alert_time)
+
+
+class MarketAnomalyConfirmationTests(unittest.TestCase):
+    def _seed_monitor(self, side, include_book=True):
+        monitor = PolymarketMonitor([{
+            "clobTokenIds": ["token-anomaly"],
+            "outcomes": ["Yes"],
+        }])
+        now = time.monotonic()
+        monitor.anomaly_started["token-anomaly"] = now - 1800
+        monitor.anomaly_trades["token-anomaly"] = deque([
+            (now - 1200, 0.50, 100.0, side),
+            (now - 900, 0.51, 100.0, side),
+            (now - 180, 0.54, 500.0, side),
+            (now - 90, 0.55, 500.0, side),
+            (now - 10, 0.56, 500.0, side),
+        ])
+        monitor.tracker.history["token-anomaly"] = deque([
+            (now - 30, 0.53),
+            (now - 20, 0.54),
+            (now - 10, 0.55),
+            (now, 0.56),
+        ])
+        if include_book:
+            monitor.order_books["token-anomaly"] = {
+                "bid_depth_5": 100.0,
+                "ask_depth_5": 20.0,
+                "depth_updated_at": now - 2,
+            }
+        return monitor, now
+
+    def test_price_anomaly_requires_multiple_confirming_signals(self):
+        monitor, now = self._seed_monitor("BUY", include_book=True)
+        result = monitor.avaliar_anomalia_preco(
+            "token-anomaly", 0.50, 0.56, 0.12, now=now
+        )
+        self.assertIsNotNone(result)
+        self.assertTrue(result["confirmed"])
+        self.assertGreaterEqual(result["score"], 60)
+        self.assertGreaterEqual(result["independent_evidence"], 2)
+        self.assertEqual(result["direction"], "COMPRA")
+
+    def test_large_move_with_unaligned_flow_and_no_book_is_not_confirmed(self):
+        monitor, now = self._seed_monitor("SELL", include_book=False)
+        result = monitor.avaliar_anomalia_preco(
+            "token-anomaly", 0.50, 0.56, 0.12, now=now
+        )
+        self.assertIsNotNone(result)
+        self.assertFalse(result["confirmed"])
+        self.assertEqual(result["independent_evidence"], 1)
+
+    def test_anomaly_waits_for_minimum_baseline_window(self):
+        monitor, now = self._seed_monitor("BUY", include_book=True)
+        monitor.anomaly_started["token-anomaly"] = now - 60
+        result = monitor.avaliar_anomalia_preco(
+            "token-anomaly", 0.50, 0.56, 0.12, now=now
+        )
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":
