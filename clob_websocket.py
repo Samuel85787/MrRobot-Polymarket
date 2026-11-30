@@ -683,7 +683,7 @@ class PolymarketMonitor:
 
     async def enviar_alerta_oscilacao(
         self, market, outcome_name, old_price, new_price, pct,
-        event_type="SPIKE_UP", token_id=None, latency_ms=None, anomaly=None,
+        event_type="SPIKE_UP", token_id=None, anomaly=None, latency_ms=None,
     ):
         try:
             link = self.gerar_link(market)
