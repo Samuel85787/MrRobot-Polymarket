@@ -3,6 +3,7 @@ import logging
 import json
 import math
 import re
+import statistics
 import time
 import unicodedata
 from datetime import datetime, timezone, timedelta
@@ -420,14 +421,7 @@ def teams_match(home_team, away_team, question, pm_market=None, commence_time=No
     home_found = _contains_team(text, home_team)
     away_found = _contains_team(text, away_team)
     if not (home_found and away_found):
-        # Mercados binários podem citar apenas o participante selecionado.
-        # Nesse caso, exige também evidência temporal para evitar associação
-        # por coincidência de nomes.
-        if not (home_found or away_found):
-            return False
-        outcomes = {normalize_team_name(value) for value in market.get("outcomes", [])}
-        if not outcomes.intersection({"yes", "no"}):
-            return False
+        return False
 
     market_time = _market_start_time(market)
     game_time = _parse_datetime(commence_time)
@@ -550,7 +544,7 @@ async def check_sport_arbitrage(session, sport_key, sport_name, pm_markets):
     params = {
         "apiKey": config.ODDS_API_KEY,
         "regions": "eu",
-        "bookmakers": "pinnacle",
+        # regions=eu retorna casas disponíveis sem solicitar uma segunda região.
         "markets": "h2h",
         "oddsFormat": "decimal",
     }
@@ -605,6 +599,11 @@ async def process_game(game, pm_markets, sport_name, session=None):
         if not home_team or not away_team:
             return
 
+        reference_map = calcular_consenso_bookmakers(game, home_team, away_team)
+        if reference_map is None:
+            logger.debug("Odds Value descartado: consenso insuficiente/desatualizado para %s x %s", home_team, away_team)
+            return
+
         for pm_market in pm_markets:
             if pm_market.get("_sport") != sport_name:
                 continue
@@ -616,7 +615,8 @@ async def process_game(game, pm_markets, sport_name, session=None):
             ):
                 continue
             await check_outcomes(
-                game, pinnacle_market, pm_market, home_team, away_team, session
+                game, pinnacle_market, pm_market, home_team, away_team, session,
+                reference_map=reference_map,
             )
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         logger.warning("Erro ao processar partida: %s", type(exc).__name__)
@@ -708,21 +708,69 @@ def calcular_ev_liquido(fair_prob, book, fee_schedule, stake_usd):
     }
 
 
-def _book_age_seconds(timestamp):
+def _book_age_seconds(timestamp, now=None):
     if timestamp is None:
         return None
     try:
+        current = time.time() if now is None else float(now)
         if isinstance(timestamp, (int, float)) or str(timestamp).strip().isdigit():
             value = float(timestamp)
             if value > 1e12:
                 value /= 1000.0
-            return max(0.0, time.time() - value)
+            return max(0.0, current - value)
         parsed = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        return max(0.0, time.time() - parsed.timestamp())
+        return max(0.0, current - parsed.timestamp())
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def calcular_consenso_bookmakers(game, home_team, away_team, now=None):
+    """Build fresh no-vig consensus from Pinnacle plus at least one independent EU book."""
+    current = time.time() if now is None else float(now)
+    sources = {}
+    for bookmaker in game.get("bookmakers") or []:
+        if not isinstance(bookmaker, dict):
+            continue
+        key = str(bookmaker.get("key") or "").strip().lower()
+        market = next(
+            (item for item in bookmaker.get("markets", [])
+             if isinstance(item, dict) and item.get("key") == "h2h"),
+            None,
+        )
+        if not key or not market:
+            continue
+        age = _book_age_seconds(market.get("last_update"), now=current)
+        if age is None or age > config.ODDS_API_MAX_REFERENCE_AGE_SECONDS:
+            continue
+        fair = calcular_probabilidades_sem_vig(market.get("outcomes") or [])
+        sides = {}
+        for item in fair.values():
+            side = _resolve_side(item.get("name"), home_team, away_team)
+            if side:
+                sides[side] = item["fair_prob"]
+        if set(sides) == {"home", "away"}:
+            sources[key] = {"home": sides["home"], "away": sides["away"], "age": age}
+
+    if "pinnacle" not in sources or len(sources) < config.ODDS_API_MIN_BOOKMAKERS:
+        return None
+
+    result = {}
+    for side in ("home", "away"):
+        values = [source[side] for source in sources.values()]
+        dispersion = (max(values) - min(values)) * 100
+        if dispersion > config.ODDS_API_MAX_BOOKMAKER_DISPERSION_PCT:
+            return None
+        result[side] = {
+            "consensus_prob": statistics.median(values),
+            "pinnacle_prob": sources["pinnacle"][side],
+            "source_count": len(values),
+            "sources": sorted(sources),
+            "dispersion_pct": dispersion,
+            "reference_age_max_seconds": max(source["age"] for source in sources.values()),
+        }
+    return result
 
 
 def avaliar_qualidade_livro(ev_data, stake_usd, max_spread_pct=None,
@@ -782,7 +830,7 @@ async def _estimate_market_ev(session, token_id, fair_prob, pm_market, stake_usd
         return None
 
 
-async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team, session=None):
+async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team, session=None, reference_map=None):
     fair_map = calcular_probabilidades_sem_vig(pinnacle_market.get("outcomes", []))
     if not fair_map:
         return
@@ -795,7 +843,14 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
         token_id = find_pm_token_id(pm_market, side, yes_side, home_team, away_team)
         if not token_id or session is None:
             continue
-        fair_prob = info["fair_prob"]
+        reference_data = None
+        if reference_map is not None:
+            reference_data = reference_map.get(side)
+            if not reference_data:
+                continue
+            fair_prob = reference_data["consensus_prob"]
+        else:
+            fair_prob = info["fair_prob"]
         ev_data = await _estimate_market_ev(
             session, token_id, fair_prob, pm_market, config.ODDS_ESTIMATED_STAKE_USD
         )
@@ -872,6 +927,7 @@ async def check_outcomes(game, pinnacle_market, pm_market, home_team, away_team,
                 game, info, info["odds"], fair_prob, ev_data, pm_market, token_id,
                 tennis_analysis=analise_tenis,
                 sports_analysis=analise_sports,
+                reference_data=reference_data,
             )
         except asyncio.CancelledError:
             if cooldown_claimed is True:
@@ -911,7 +967,7 @@ def find_pm_price(pm_market, target_side, yes_side, home_team, away_team):
     return None
 
 
-async def send_arbitrage_alert(game, info, pinnacle_odds, fair_prob, ev_data, pm_market, token_id=None, tennis_analysis=None, sports_analysis=None):
+async def send_arbitrage_alert(game, info, pinnacle_odds, fair_prob, ev_data, pm_market, token_id=None, tennis_analysis=None, sports_analysis=None, reference_data=None):
     try:
         slug = pm_market.get("slug")
         link = (
@@ -950,7 +1006,14 @@ async def send_arbitrage_alert(game, info, pinnacle_odds, fair_prob, ev_data, pm
             f"{game.get('home_team', '')}  x  {game.get('away_team', '')}",
             f"{pm_market.get('_sport') or pm_market.get('sport') or 'Esporte'}",
             f"📌 {info['name']}",
-            f"Pinnacle (odd decimal): {odd_decimal}  ·  Prob. sem vig: {fair_prob * 100:.1f}%",
+            (
+                f"Pinnacle: {odd_decimal}  ·  Consenso sem vig: {fair_prob * 100:.1f}%"
+                + (
+                    f"  ·  {reference_data['source_count']} casas"
+                    f"  ·  dispersão {reference_data['dispersion_pct']:.1f} p.p."
+                    if reference_data else ""
+                )
+            ),
             f"Polymarket: preço {contrato:.3f}"
             + (f"  ·  retorno bruto {retorno_contrato}" if retorno_contrato else ""),
             f"💰 EV líquido: {ev_data['net_ev_pct']:+.1f}%  ·  Stake: ${ev_data['stake_usd']:.2f}",
@@ -985,7 +1048,8 @@ async def send_arbitrage_alert(game, info, pinnacle_odds, fair_prob, ev_data, pm
                          "quality_label": qualidade["label"],
                          "quality_score": qualidade["score"],
                          "tennis_analysis_included": bool(tennis_analysis),
-                         "sports_analysis_included": bool(sports_analysis)},
+                         "sports_analysis_included": bool(sports_analysis),
+                         "reference_data": reference_data},
             )
             logger.info("Oportunidade Odds Value enviada: %s", info["name"])
         else:
