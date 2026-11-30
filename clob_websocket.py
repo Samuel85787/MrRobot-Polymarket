@@ -18,7 +18,7 @@ from sports_score_checker import obter_placar_mercado
 from telegram_notifier import send_alert
 from market_context import formatar_contexto_mercado
 from alert_history import record_alert, claim_cooldown, release_cooldown
-from signal_quality import classificar_fluxo
+from signal_quality import classificar_fluxo, score_anomalia_preco
 from health_status import set_service, record_latency
 from telegram_ui import multiplicador_bruto_contrato
 
@@ -44,6 +44,8 @@ class PolymarketMonitor:
         self._subscribed_assets = set()
         self.order_books = {}
         self.trade_history = defaultdict(deque)
+        self.anomaly_trades = defaultdict(deque)
+        self.anomaly_started = {}
 
         self.tracker = PriceTracker(
             threshold=config.PRICE_SPIKE_THRESHOLD,
@@ -91,6 +93,16 @@ class PolymarketMonitor:
         for token_id in list(self.trade_history):
             if token_id not in active_tokens:
                 self.trade_history.pop(token_id, None)
+        for token_id in list(self.anomaly_trades):
+            if token_id not in active_tokens:
+                self.anomaly_trades.pop(token_id, None)
+        self.anomaly_started = {
+            token_id: started for token_id, started in self.anomaly_started.items()
+            if token_id in active_tokens
+        }
+        now = time.monotonic()
+        for token_id in active_tokens:
+            self.anomaly_started.setdefault(token_id, now)
         self.tracker.remove_tokens(active_tokens)
 
     def dentro_faixa_preco(self, price):
@@ -114,6 +126,8 @@ class PolymarketMonitor:
             for token_id in removidos:
                 self.order_books.pop(token_id, None)
                 self.trade_history.pop(token_id, None)
+                self.anomaly_trades.pop(token_id, None)
+                self.anomaly_started.pop(token_id, None)
 
     def update_order_book(self, data):
         token_id = str(data.get("asset_id") or "")
@@ -534,6 +548,75 @@ class PolymarketMonitor:
             refresh_task.cancel()
             await asyncio.gather(alert_worker_task, refresh_task, return_exceptions=True)
 
+    def avaliar_anomalia_preco(self, token_id, old_price, new_price, change_pct, now=None):
+        """Require an abnormal move plus volume, order-flow and persistence evidence."""
+        current = time.monotonic() if now is None else float(now)
+        started = self.anomaly_started.get(token_id)
+        if started is None or current - started < config.ANOMALY_BASELINE_SECONDS:
+            return None
+
+        trades = list(self.anomaly_trades.get(token_id, ()))
+        recent = [item for item in trades if current - item[0] <= 300]
+        baseline = [item for item in trades if 300 < current - item[0] <= 1800]
+        recent_volume = sum(item[2] for item in recent)
+        baseline_volume = sum(item[2] for item in baseline)
+        baseline_minutes = max(
+            1.0, (min(current - started, 1800.0) - 300.0) / 60.0
+        )
+        baseline_5m = baseline_volume / baseline_minutes * 5.0
+        if recent_volume < config.ANOMALY_MIN_VOLUME_USD:
+            volume_ratio = None
+        elif baseline_5m > 0:
+            volume_ratio = recent_volume / baseline_5m
+        else:
+            volume_ratio = 6.0
+
+        direction = 1 if new_price > old_price else -1
+        directional_volume = sum(
+            item[2] for item in recent
+            if item[3] == ("BUY" if direction > 0 else "SELL")
+        )
+        total_volume = sum(item[2] for item in recent)
+        aligned_flow = (
+            directional_volume / total_volume if total_volume > 0 else None
+        )
+
+        book = self.order_books.get(str(token_id))
+        aligned_imbalance = None
+        if book:
+            depth_age = current - book.get("depth_updated_at", 0)
+            bid_depth = max(0.0, float(book.get("bid_depth_5") or 0))
+            ask_depth = max(0.0, float(book.get("ask_depth_5") or 0))
+            depth_total = bid_depth + ask_depth
+            if depth_age <= config.ANOMALY_BOOK_MAX_AGE_SECONDS and depth_total > 0:
+                signed_imbalance = (bid_depth - ask_depth) / depth_total
+                aligned_imbalance = max(0.0, signed_imbalance * direction)
+
+        observations = [
+            price for timestamp, price in self.tracker.history.get(str(token_id), ())
+            if current - timestamp <= 60
+        ][-5:]
+        persistent = sum(
+            1 for price in observations
+            if (price >= old_price if direction > 0 else price <= old_price)
+        )
+
+        result = score_anomalia_preco(
+            change_pct=change_pct,
+            minimum_change_pct=config.PRICE_SPIKE_THRESHOLD,
+            volume_ratio=volume_ratio,
+            aligned_flow_ratio=aligned_flow,
+            aligned_book_imbalance=aligned_imbalance,
+            persistent_trades=persistent,
+            minimum_score=config.ANOMALY_MIN_SCORE,
+        )
+        result.update({
+            "recent_volume_usd": round(recent_volume, 2),
+            "baseline_volume_5m_usd": round(baseline_5m, 2),
+            "direction": "COMPRA" if direction > 0 else "VENDA",
+        })
+        return result
+
     async def handle_trade(self, data, received_at=None):
         try:
             received_at = time.monotonic() if received_at is None else received_at
@@ -555,24 +638,40 @@ class PolymarketMonitor:
             if not self.dentro_faixa_preco(price):
                 return
 
+            now = time.monotonic()
+            size = self.parse_float(data.get("size", 0))
+            notional = max(0.0, size * price)
+            trade_side = str(data.get("side", "?")).upper()
+            anomaly_history = self.anomaly_trades[token_id]
+            anomaly_history.append((now, price, notional, trade_side))
+            while anomaly_history and now - anomaly_history[0][0] > 1800:
+                anomaly_history.popleft()
+
             result = self.tracker.add_price(token_id, price)
             if result:
                 event_type, old_price, new_price, pct = result
+                anomaly = self.avaliar_anomalia_preco(
+                    token_id, old_price, new_price, pct, now
+                )
                 slug = market.get("slug", "unknown")
-                alert_key = "spike_" + slug + "_" + outcome_name
-                if self.alert_queue.full():
-                    self.alert_queue_skipped += 1
-                    set_service(
-                        "alert_dispatch", "warning",
-                        f"fila cheia · {self.alert_queue_skipped} oscilações puladas; "
-                        f"{self.whale_overflow_direct} baleias enviadas fora da fila",
-                    )
-                elif self.should_alert(alert_key, config.SPIKE_COOLDOWN_SECONDS):
-                    self.enfileirar_alerta(
-                        alert_key, 1, self.enviar_alerta_oscilacao,
-                        (market, outcome_name, old_price, new_price, pct, event_type, token_id),
-                        received_at=received_at,
-                    )
+                alert_key = "anomaly_" + slug + "_" + outcome_name
+                if anomaly and anomaly["confirmed"]:
+                    if self.alert_queue.full():
+                        self.alert_queue_skipped += 1
+                        set_service(
+                            "alert_dispatch", "warning",
+                            f"fila cheia · {self.alert_queue_skipped} anomalias puladas; "
+                            f"{self.whale_overflow_direct} baleias enviadas fora da fila",
+                        )
+                    elif self.should_alert(alert_key, config.SPIKE_COOLDOWN_SECONDS):
+                        self.enfileirar_alerta(
+                            alert_key, 1, self.enviar_alerta_oscilacao,
+                            (
+                                market, outcome_name, old_price, new_price, pct,
+                                event_type, token_id, anomaly,
+                            ),
+                            received_at=received_at,
+                        )
 
             if config.ENABLE_WHALE_ALERTS:
                 await self.detectar_baleia(
@@ -584,7 +683,7 @@ class PolymarketMonitor:
 
     async def enviar_alerta_oscilacao(
         self, market, outcome_name, old_price, new_price, pct,
-        event_type="SPIKE_UP", token_id=None, latency_ms=None,
+        event_type="SPIKE_UP", token_id=None, latency_ms=None, anomaly=None,
     ):
         try:
             link = self.gerar_link(market)
@@ -597,8 +696,9 @@ class PolymarketMonitor:
             retorno_atual = multiplicador_bruto_contrato(new_price)
 
             linhas = [
-                f"📈 PREÇO EM MOVIMENTO  ·  {direcao}",
+                f"🚨 ANOMALIA DE PREÇO  ·  {direcao}",
                 *([f"⚡ Fila: {latency_ms} ms"] if latency_ms is not None else []),
+                *([f"🧭 Radar: {anomaly['score']}/100 · {anomaly['label']}"] if anomaly else []),
                 "━━━━━━━━━━━━━━━━━━━━",
                 f"{self.titulo_evento_curto(market)}  ·  {esporte}",
                 f"🎯 {outcome_name}",
@@ -611,10 +711,19 @@ class PolymarketMonitor:
             linhas.append(f"💧 Liquidez do mercado: ${liquidez:,.0f}")
             if placar:
                 linhas.append(f"🏟️ {placar}")
+            if anomaly:
+                detalhes = [
+                    f"Volume recente: {anomaly['recent_volume_usd']:,.0f} USD",
+                    f"Volume vs. base: {anomaly['volume_ratio']:.1f}x" if anomaly.get("volume_ratio") is not None else "Volume vs. base: sem base suficiente",
+                    f"Fluxo alinhado: {anomaly['aligned_flow_ratio'] * 100:.0f}%" if anomaly.get("aligned_flow_ratio") is not None else "Fluxo alinhado: indisponível",
+                    f"Desequilíbrio do livro: {anomaly['aligned_book_imbalance'] * 100:.0f}%" if anomaly.get("aligned_book_imbalance") is not None else "Desequilíbrio do livro: indisponível",
+                    f"Trades persistentes: {anomaly['persistent_trades']}",
+                ]
+                linhas.extend(["", "🔎 EVIDÊNCIAS", *detalhes])
             linhas.extend([
                 "",
                 "Preço do contrato Polymarket; retorno bruto antes de taxas. "
-                "Movimentação não é recomendação de entrada.",
+                "Anomalia é evidência estatística, não previsão do resultado.",
             ])
             enviado = await send_alert(
                 "\n".join(linhas), button_url=link, button_label="Ver mercado ↗"
@@ -623,7 +732,10 @@ class PolymarketMonitor:
                 record_alert(
                     "price_spike", event_type, market, token_id=token_id,
                     outcome=outcome_name, entry_price=new_price,
-                    details={"previous_price": old_price, "change_pct": pct * 100},
+                    details={
+                        "previous_price": old_price, "change_pct": pct * 100,
+                        "anomaly": anomaly,
+                    },
                 )
             return bool(enviado)
         except Exception as e:
