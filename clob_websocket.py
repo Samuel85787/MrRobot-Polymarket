@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import random
+import statistics
 import time
 from collections import defaultdict, deque
 from itertools import count
@@ -44,7 +45,7 @@ class PolymarketMonitor:
         self._subscribed_assets = set()
         self.order_books = {}
         self.trade_history = defaultdict(deque)
-        self.anomaly_trades = defaultdict(deque)
+        self.anomaly_trades = defaultdict(lambda: deque(maxlen=5000))
         self.anomaly_started = {}
 
         self.tracker = PriceTracker(
@@ -592,10 +593,22 @@ class PolymarketMonitor:
                 signed_imbalance = (bid_depth - ask_depth) / depth_total
                 aligned_imbalance = max(0.0, signed_imbalance * direction)
 
-        observations = [
-            price for timestamp, price in self.tracker.history.get(str(token_id), ())
-            if current - timestamp <= 60
-        ][-5:]
+        recent_prices = [
+            (timestamp, price)
+            for timestamp, price in self.tracker.history.get(str(token_id), ())
+            if current - timestamp <= 600
+        ]
+        historical_prices = [price for _, price in recent_prices[:-1]]
+        robust_z = None
+        if len(historical_prices) >= 3:
+            median_price = statistics.median(historical_prices)
+            median_absolute_deviation = statistics.median(
+                abs(price - median_price) for price in historical_prices
+            )
+            robust_scale = max(1.4826 * median_absolute_deviation, 0.002)
+            robust_z = abs(new_price - median_price) / robust_scale
+
+        observations = [price for _, price in recent_prices if current - _ <= 60][-5:]
         persistent = sum(
             1 for price in observations
             if (price >= old_price if direction > 0 else price <= old_price)
@@ -607,6 +620,7 @@ class PolymarketMonitor:
             volume_ratio=volume_ratio,
             aligned_flow_ratio=aligned_flow,
             aligned_book_imbalance=aligned_imbalance,
+            robust_z=robust_z,
             persistent_trades=persistent,
             minimum_score=config.ANOMALY_MIN_SCORE,
         )
@@ -717,6 +731,7 @@ class PolymarketMonitor:
                     f"Volume vs. base: {anomaly['volume_ratio']:.1f}x" if anomaly.get("volume_ratio") is not None else "Volume vs. base: sem base suficiente",
                     f"Fluxo alinhado: {anomaly['aligned_flow_ratio'] * 100:.0f}%" if anomaly.get("aligned_flow_ratio") is not None else "Fluxo alinhado: indisponível",
                     f"Desequilíbrio do livro: {anomaly['aligned_book_imbalance'] * 100:.0f}%" if anomaly.get("aligned_book_imbalance") is not None else "Desequilíbrio do livro: indisponível",
+                    f"Desvio robusto (MAD): {anomaly['robust_z']:.1f}σ" if anomaly.get("robust_z") is not None else "Desvio robusto (MAD): sem histórico suficiente",
                     f"Trades persistentes: {anomaly['persistent_trades']}",
                 ]
                 linhas.extend(["", "🔎 EVIDÊNCIAS", *detalhes])
