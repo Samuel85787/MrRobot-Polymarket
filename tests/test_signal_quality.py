@@ -99,5 +99,19 @@ class PriceAnomalyScoringTests(unittest.TestCase):
         self.assertEqual(result["independent_evidence"], 0)
 
 
+    def test_robust_deviation_adds_evidence_when_price_is_far_from_recent_median(self):
+        ordinary = score_anomalia_preco(
+            0.10, 0.05, volume_ratio=3, aligned_flow_ratio=0.7,
+            aligned_book_imbalance=0.4, robust_z=1.5, persistent_trades=3,
+        )
+        extreme = score_anomalia_preco(
+            0.10, 0.05, volume_ratio=3, aligned_flow_ratio=0.7,
+            aligned_book_imbalance=0.4, robust_z=6.0, persistent_trades=3,
+        )
+        self.assertEqual(ordinary["evidence"]["robust"], 0)
+        self.assertEqual(extreme["evidence"]["robust"], 10)
+        self.assertGreater(extreme["score"], ordinary["score"])
+
+
 if __name__ == "__main__":
     unittest.main()
