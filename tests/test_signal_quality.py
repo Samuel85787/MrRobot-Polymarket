@@ -1,6 +1,6 @@
 import unittest
 
-from signal_quality import classificar_fluxo, classificar_qualidade_odds
+from signal_quality import classificar_fluxo, classificar_qualidade_odds, score_anomalia_preco
 
 
 class SignalQualityTests(unittest.TestCase):
@@ -48,6 +48,55 @@ class SignalQualityTests(unittest.TestCase):
         )
         self.assertEqual(result["label"], "Dados insuficientes")
         self.assertEqual(result["score"], 0)
+
+
+class PriceAnomalyScoringTests(unittest.TestCase):
+    def test_confirms_only_when_price_volume_flow_book_and_persistence_align(self):
+        result = score_anomalia_preco(
+            change_pct=0.12,
+            minimum_change_pct=0.05,
+            volume_ratio=4.0,
+            aligned_flow_ratio=0.75,
+            aligned_book_imbalance=0.50,
+            persistent_trades=3,
+        )
+        self.assertTrue(result["confirmed"])
+        self.assertGreaterEqual(result["score"], 60)
+        self.assertEqual(result["label"], "Anomalia relevante")
+
+    def test_does_not_confirm_a_large_move_without_persistence(self):
+        result = score_anomalia_preco(
+            change_pct=0.20,
+            minimum_change_pct=0.05,
+            volume_ratio=8.0,
+            aligned_flow_ratio=0.90,
+            aligned_book_imbalance=0.80,
+            persistent_trades=1,
+        )
+        self.assertFalse(result["confirmed"])
+
+    def test_requires_two_independent_confirmation_signals(self):
+        result = score_anomalia_preco(
+            change_pct=0.20,
+            minimum_change_pct=0.05,
+            volume_ratio=8.0,
+            aligned_flow_ratio=0.40,
+            aligned_book_imbalance=None,
+            persistent_trades=4,
+        )
+        self.assertFalse(result["confirmed"])
+
+    def test_missing_metrics_are_not_treated_as_confirmation(self):
+        result = score_anomalia_preco(
+            change_pct=0.10,
+            minimum_change_pct=0.05,
+            volume_ratio=None,
+            aligned_flow_ratio=None,
+            aligned_book_imbalance=None,
+            persistent_trades=3,
+        )
+        self.assertFalse(result["confirmed"])
+        self.assertEqual(result["independent_evidence"], 0)
 
 
 if __name__ == "__main__":
