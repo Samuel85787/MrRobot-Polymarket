@@ -105,7 +105,7 @@ async def _get_json(path, params=None):
 
     session = await _get_session()
     url = config.GOLAZO_API_BASE_URL.rstrip("/") + path
-    headers = {"Authorization": config.GOLAZO_API_KEY}
+    headers = {"Authorization": f"Bearer {config.GOLAZO_API_KEY}"}
     for attempt in range(3):
         started = time.monotonic()
         try:
@@ -212,7 +212,10 @@ def _runner_key(game_id, order, field_hint=None):
     elif participant_id:
         # Regular moneylines and spreads are keyed by participant; stream-only
         # market/side fields must not split the same runner from its REST snapshot.
-        values = [str(game_id or ""), market_type, participant_id, ou, spread, total]
+        values = [
+            str(game_id or ""), market_type, participant_id,
+            str(order.get("side") or ""), ou, spread, total,
+        ]
     else:
         # Totals and 1X2 runners have no participantID; market + side identify them.
         values = [
@@ -245,18 +248,22 @@ def _selection_label(game, order, field_hint=None):
     market_id = str(order.get("market") or "")
     participant = by_id.get(participant_id) or by_id.get(market_id)
     if participant:
-        return str(participant.get("longName") or participant.get("shortName") or "Seleção")
+        label = str(participant.get("longName") or participant.get("shortName") or "Seleção")
+        if str(order.get("side") or "").lower() == "no":
+            return f"Contra {label}"
+        return label
 
     side = _side_from_field(field_hint)
     if side in {"home", "away"} and side in by_role:
         participant = by_role[side]
         return str(participant.get("longName") or participant.get("shortName") or side.title())
     if side == "draw" or market_id.lower() == "draw":
-        return "Empate"
+        return "Contra empate" if str(order.get("side") or "").lower() == "no" else "Empate"
     if side in {"over", "under"}:
         line = order.get("total")
         suffix = f" {line}" if line is not None else ""
-        return ("Over" if side == "over" else "Under") + suffix
+        label = ("Over" if side == "over" else "Under") + suffix
+        return f"Contra {label}" if str(order.get("side") or "").lower() == "no" else label
 
     ou = str(order.get("OU") or "").strip().lower()
     if ou in {"over", "under"}:
@@ -529,6 +536,10 @@ def normalize_stream_runner(payload, game=None):
         "_market_type": str(payload.get("type") or "market"),
         "_market_field": field_hint or "",
         "_selection_side": _selection_side(game, payload, field_hint),
+        "_outcome_side": (
+            str(payload.get("side") or "").lower()
+            if str(payload.get("side") or "").lower() in {"yes", "no"} else None
+        ),
         "_selection": _selection_label(game, payload, field_hint),
         "_line": payload.get("spread") if payload.get("spread") is not None else payload.get("total"),
         "_runner_key": runner_key_for_update(payload),
