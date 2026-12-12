@@ -48,6 +48,13 @@ class GolazoApiTests(unittest.TestCase):
             {"id": "c", "odds": 120},
         ]
         self.assertEqual(best_order(orders)["id"], "b")
+        self.assertEqual(
+            best_order([
+                {"id": "mock", "odds": 500, "mockOrder": True},
+                {"id": "real", "odds": 120},
+            ])["id"],
+            "real",
+        )
 
     def test_rest_and_stream_runner_keys_match(self):
         order = {
@@ -59,6 +66,16 @@ class GolazoApiTests(unittest.TestCase):
         }
         rest_key = _runner_key("game-1", order, "homeMoneylines")
         stream_key = runner_key_for_update({"gameID": "game-1", **order})
+        self.assertEqual(rest_key, stream_key)
+
+    def test_total_runner_key_uses_market_and_side_without_participant(self):
+        rest_order = {"type": "total", "OU": "under", "total": 210.5}
+        stream_order = {
+            "type": "total", "market": "main", "side": "under",
+            "OU": "under", "total": 210.5,
+        }
+        rest_key = _runner_key("game-2", rest_order, "under")
+        stream_key = runner_key_for_update({"gameID": "game-2", **stream_order})
         self.assertEqual(rest_key, stream_key)
 
     def test_orderbook_is_flattened_to_selection(self):
