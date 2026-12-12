@@ -8,7 +8,7 @@ import aiohttp
 
 import config
 from golazo_monitor import GolazoMonitor
-from golazo_api import fetch_market_snapshot
+from golazo_api import fetch_market_snapshot, fechar_sessao as fechar_sessao_golazo
 from odds_checker import get_quota_status, atualizar_saldo_api, calcular_intervalo_odds
 from golazo_odds_checker import check_arbitrage_golazo
 from telegram_notifier import fechar_notificador, iniciar_notificador, send_alert
@@ -355,19 +355,20 @@ async def processar_comando(texto):
     elif texto in ["/resumo", "/hoje"]:
         dados = get_period_metrics(24)
         pnl = dados["simulated_pnl_usd"]
-        pnl_texto = f"${pnl:+.2f}" if pnl is not None else "sem resultados simulados"
+        pnl_texto = "$" + f"{pnl:+.2f}" if pnl is not None else "sem resultados simulados"
         roi = dados["avg_roi_pct"]
         roi_texto = f"{roi:+.1f}%" if roi is not None else "—"
         mensagem = (
             "RESUMO — ÚLTIMAS 24 HORAS\n"
             f'Alertas registrados: {dados["total"]}\n'
             f'Odds Value: {dados["odds_alerts"]}\n'
-            f'Apostas grandes: {dados["whale_alerts"]}\n'
-            f'Oscilações de preço: {dados["spike_alerts"]}\n'
-            f'Odds Value pendentes: {dados["odds_pending"]}\n'
-            f'Resultados encerrados: {dados["odds_wins"]} acertos / {dados["odds_losses"]} erros / {dados["odds_draws"]} empates\n'
-            f'P&L hipotético: {pnl_texto} | ROI médio: {roi_texto}\n'
-            "Valores financeiros são simulações dos alertas, não operações executadas."
+            f'Grandes ofertas Golazo: {dados["whale_alerts"]}\n'
+            f'Movimentos de odds: {dados["spike_alerts"]}\n'
+            f'Pendentes da Polymarket antiga: {dados["odds_pending"]}\n'
+            f'Golazo EV sem liquidação automática: {dados["golazo_odds_pending"]}\n'
+            f'Resultados legados: {dados["odds_wins"]} acertos / {dados["odds_losses"]} erros / {dados["odds_draws"]} empates\n'
+            f'P&L simulado legado: {pnl_texto} | ROI médio: {roi_texto}\n'
+            "Os sinais Golazo ainda não entram no P&L: não há liquidação automática configurada."
         )
         await enviar_mensagem(mensagem)
 
@@ -648,23 +649,23 @@ async def processar_comando(texto):
     elif texto in ["/previa", "/preview"]:
         mensagem = (
             "👁️ PRÉVIA VISUAL  ·  DEMONSTRAÇÃO"
-            "\\n━━━━━━━━━━━━━━━━━━━━\\n"
-            "📉 ODDS ENCURTARAM  ·  GOLAZO44\\n"
-            "Celtics x Bucks  ·  NBA\\n"
-            "🎯 Boston Celtics\\n"
-            "Americanas: -110 → -125\\n"
-            "Decimais: 1.91 → 1.80\\n"
-            "Prob. implícita: 52.4% → 55.6%\\n\\n"
-            "🐋 ORDEM DE GRANDE VOLUME  ·  GOLAZO44\\n"
-            "Thunder x Bucks  ·  NBA\\n"
-            "Odds oferecidas: +150 (decimal 2.50)\\n"
-            "Valor da ordem: USD 1,680\\n"
-            "Ainda não correspondido: USD 840\\n"
-            "Open interest do jogo: USD 8,400\\n\\n"
-            "🎯 OPORTUNIDADE DE VALOR  ·  EXEMPLO\\n"
-            "Pinnacle: 1.50  ·  consenso sem vig: 66.7%\\n"
-            "Golazo: +150 (2.50 decimal)\\n"
-            "EV líquido estimado: +8.5%  ·  stake: USD 50.00\\n\\n"
+            "\n━━━━━━━━━━━━━━━━━━━━\n"
+            "📉 ODDS ENCURTARAM  ·  GOLAZO44\n"
+            "Celtics x Bucks  ·  NBA\n"
+            "🎯 Boston Celtics\n"
+            "Americanas: -110 → -125\n"
+            "Decimais: 1.91 → 1.80\n"
+            "Prob. implícita: 52.4% → 55.6%\n\n"
+            "🐋 ORDEM DE GRANDE VOLUME  ·  GOLAZO44\n"
+            "Thunder x Bucks  ·  NBA\n"
+            "Odds oferecidas: +150 (decimal 2.50)\n"
+            "Valor original da ordem: USD 1,680\n"
+            "Ainda não correspondido: USD 840\n"
+            "Open interest do jogo: USD 8,400\n\n"
+            "🎯 OPORTUNIDADE DE VALOR  ·  EXEMPLO\n"
+            "Pinnacle: 1.50  ·  consenso sem vig: 66.7%\n"
+            "Golazo: +150 (2.50 decimal)\n"
+            "EV líquido estimado: +8.5%  ·  stake: USD 50.00\n\n"
             "ⓘ Valores fictícios. Ordem em aberto não é aposta correspondida. Nenhum sinal foi salvo."
         )
         await enviar_mensagem(mensagem)
@@ -965,6 +966,7 @@ async def main():
         await fechar_notificador()
         await fechar_sessao_acesapi()
         await fechar_sessao_espn()
+        await fechar_sessao_golazo()
 
 
 if __name__ == "__main__":
