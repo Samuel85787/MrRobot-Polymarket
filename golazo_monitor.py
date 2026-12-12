@@ -241,7 +241,9 @@ class GolazoMonitor:
         current_signatures = {}
         open_interest = _number(market.get("openInterest"))
         for order in orders:
-            if not isinstance(order, dict) or order.get("mockOrder"):
+            if not isinstance(order, dict):
+                continue
+            if order.get("mockOrder") is True or str(order.get("mockOrder", "")).lower() == "true":
                 continue
             order_id = str(order.get("id") or "")
             if not order_id:
@@ -490,16 +492,17 @@ class GolazoMonitor:
                         self._ws = ws
                         self.connected = True
                         connected_at = time.monotonic()
-                        if self.leagues:
-                            subscription = {
-                                "type": "subscribe",
-                                "gameIDs": [],
-                                "leagueIDs": self.leagues,
-                                "sportIDs": [],
-                                "replace": True,
-                            }
-                        else:
-                            subscription = {"type": "subscribeAll"}
+                        if not self.leagues:
+                            raise RuntimeError(
+                                "Price Feed sem ligas selecionadas; configure GOLAZO_LEAGUES."
+                            )
+                        subscription = {
+                            "type": "subscribe",
+                            "gameIDs": [],
+                            "leagueIDs": self.leagues,
+                            "sportIDs": [],
+                            "replace": True,
+                        }
                         await ws.send(json.dumps(subscription))
                         set_service(
                             "golazo_ws", "ok",
