@@ -795,8 +795,8 @@ async def loop_alert_history():
                     logger.info("Resultados históricos da Polymarket atualizados: %s", atualizados)
             else:
                 set_service(
-                    "alert_history", "warning",
-                    "resolução automática dos resultados Golazo ainda não configurada",
+                    "alert_history", "ok",
+                    "histórico ativo; liquidação Golazo ainda não conectada",
                 )
             await asyncio.sleep(300)
         except asyncio.CancelledError:
@@ -966,7 +966,6 @@ async def main():
         await fechar_notificador()
         await fechar_sessao_acesapi()
         await fechar_sessao_espn()
-        await fechar_sessao_golazo()
         await fechar_sessao_golazo()
 
 
