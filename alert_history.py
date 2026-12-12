@@ -446,7 +446,7 @@ def get_metrics():
                    SUM(CASE WHEN resolved_at IS NOT NULL AND won IS NULL THEN 1 ELSE 0 END) AS draws,
                    SUM(CASE WHEN won = 1 THEN 1 ELSE 0 END) AS wins,
                    SUM(CASE WHEN won = 0 THEN 1 ELSE 0 END) AS losses
-            FROM alerts WHERE source = 'odds_value'
+            FROM alerts WHERE source IN ('odds_value', 'golazo_odds_value')
         """).fetchone()
         avg_ev = db.execute(
             "SELECT AVG(ev_pct) FROM alerts WHERE ev_pct IS NOT NULL"
@@ -529,7 +529,7 @@ def get_sport_metrics(sport):
                    COUNT(pnl_usd) AS pnl_samples, SUM(pnl_usd) AS pnl_usd,
                    AVG(roi_pct) AS avg_roi_pct, AVG(ev_pct) AS avg_ev
             FROM alerts
-            WHERE source = 'odds_value' AND LOWER(COALESCE(sport, '')) = LOWER(?)
+            WHERE source IN ('odds_value', 'golazo_odds_value') AND LOWER(COALESCE(sport, '')) = LOWER(?)
         """, (str(sport).strip(),)).fetchone()
     return dict(row)
 
@@ -614,7 +614,7 @@ def get_extreme_alerts(limit=5, best=True):
             SELECT created_at, sport, outcome, entry_price, reference_prob,
                    ev_pct, won, pnl_usd, roi_pct
             FROM alerts
-            WHERE source = 'odds_value' AND ev_pct IS NOT NULL
+            WHERE source IN ('odds_value', 'golazo_odds_value') AND ev_pct IS NOT NULL
             ORDER BY ev_pct {direction}, created_at DESC LIMIT ?
         """, (max(1, min(int(limit), 20)),)).fetchall()
     return [dict(row) for row in rows]
@@ -639,16 +639,16 @@ def get_period_metrics(hours=24):
         ).fetchall()
         odds = db.execute("""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END) AS pending,
-                   SUM(CASE WHEN won = 1 THEN 1 ELSE 0 END) AS wins,
-                   SUM(CASE WHEN won = 0 THEN 1 ELSE 0 END) AS losses,
-                   SUM(CASE WHEN resolved_at IS NOT NULL AND won IS NULL THEN 1 ELSE 0 END) AS draws,
-                   COUNT(pnl_usd) AS pnl_samples,
-                   SUM(pnl_usd) AS simulated_pnl_usd,
-                   AVG(roi_pct) AS avg_roi_pct,
+                   SUM(CASE WHEN source = 'odds_value' AND token_id IS NOT NULL AND resolved_at IS NULL THEN 1 ELSE 0 END) AS pending,
+                   SUM(CASE WHEN source = 'odds_value' AND won = 1 THEN 1 ELSE 0 END) AS wins,
+                   SUM(CASE WHEN source = 'odds_value' AND won = 0 THEN 1 ELSE 0 END) AS losses,
+                   SUM(CASE WHEN source = 'odds_value' AND resolved_at IS NOT NULL AND won IS NULL THEN 1 ELSE 0 END) AS draws,
+                   SUM(CASE WHEN source = 'odds_value' AND pnl_usd IS NOT NULL THEN 1 ELSE 0 END) AS pnl_samples,
+                   SUM(CASE WHEN source = 'odds_value' THEN pnl_usd ELSE NULL END) AS simulated_pnl_usd,
+                   AVG(CASE WHEN source = 'odds_value' THEN roi_pct ELSE NULL END) AS avg_roi_pct,
                    AVG(ev_pct) AS avg_ev_pct
             FROM alerts
-            WHERE source = 'odds_value' AND created_at >= ?
+            WHERE source IN ('odds_value', 'golazo_odds_value') AND created_at >= ?
         """, (cutoff,)).fetchone()
 
     counts = {row["source"]: row["total"] for row in by_source}
