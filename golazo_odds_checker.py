@@ -16,7 +16,6 @@ from golazo_api import (
 )
 from health_status import record_latency, set_service
 from telegram_notifier import send_alert
-from telegram_ui import esc
 
 logger = logging.getLogger(__name__)
 _last_alert = {}
@@ -28,8 +27,12 @@ def calcular_ev_liquido_golazo(fair_probability, american_odds, stake, commissio
     stake = float(stake)
     rate = float(commission_rate)
     decimal = american_odds_to_decimal(american_odds)
-    if not 0 < probability < 1 or stake <= 0 or not 0 <= rate <= 1:
-        return None
+    if not 0 < probability < 1:
+        raise ValueError("A probabilidade justa deve estar entre 0 e 1.")
+    if stake <= 0:
+        raise ValueError("A stake precisa ser positiva.")
+    if not 0 <= rate <= 1:
+        raise ValueError("A comissão precisa estar entre 0 e 1.")
 
     to_win = stake * (decimal - 1.0)
     fee_win = rate * to_win
@@ -68,9 +71,9 @@ def _available_size(order):
     remaining = reference._safe_metric(order.get("sumUntaken"))
     if bet is None:
         return remaining or 0.0
-    if remaining is None or remaining <= 0:
+    if remaining is None:
         return bet
-    return min(bet, remaining)
+    return max(0.0, min(bet, remaining))
 
 
 async def _send_golazo_value_alert(
@@ -236,7 +239,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
         sport_api = str(market.get("_sport") or "").upper()
         if sport_api in ("TÊNIS ATP", "TÊNIS WTA") and reference._eh_pre_jogo(game):
             if config.ACESAPI_AUTO_ANALYSIS_ENABLED:
-                from tennis_api import AcesAPIError, analisar_matchup
+                from tennis_api import analisar_matchup
                 try:
                     league = "wta" if sport_api == "TÊNIS WTA" else "tennis"
                     tennis_analysis = await analisar_matchup(
@@ -253,7 +256,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
                     if claimed is True:
                         release_cooldown(cooldown_key)
                     raise
-                except (AcesAPIError, Exception) as exc:
+                except Exception as exc:
                     logger.warning("AcesAPI não concluiu a análise: %s", type(exc).__name__)
 
         sports_analysis = None
@@ -334,7 +337,7 @@ async def check_arbitrage_golazo(markets=None):
         return
 
     try:
-        profile = await fetch_current_user()
+        await fetch_current_user()
         commission_rate = get_commission_rate()
         set_service(
             "golazo_account", "ok",
