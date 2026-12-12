@@ -106,7 +106,7 @@ async def _get_json(path, params=None):
     session = await _get_session()
     url = config.GOLAZO_API_BASE_URL.rstrip("/") + path
     headers = {"Authorization": f"Bearer {config.GOLAZO_API_KEY}"}
-    for attempt in range(3):
+    for attempt in range(5):
         started = time.monotonic()
         try:
             async with session.get(url, params=params, headers=headers) as response:
@@ -116,7 +116,7 @@ async def _get_json(path, params=None):
                     return _extract_data(payload)
 
                 retryable = response.status == 429 or 500 <= response.status < 600
-                if not retryable or attempt == 2:
+                if not retryable or attempt == 4:
                     record_latency("golazo_rest", (time.monotonic() - started) * 1000)
                     if response.status in (401, 403):
                         raise GolazoAPIError(
@@ -432,7 +432,9 @@ async def fetch_market_snapshot():
                 "Nenhuma liga Golazo reconhecida. Configure GOLAZO_LEAGUES com os códigos exatos retornados por getLeagues."
             )
 
-        semaphore = asyncio.Semaphore(max(1, min(5, int(config.GAMMA_MAX_CONCURRENT_REQUESTS))))
+        semaphore = asyncio.Semaphore(
+            max(1, min(5, int(config.GOLAZO_MAX_CONCURRENT_REQUESTS)))
+        )
 
         async def fetch_one(league, category):
             async with semaphore:
@@ -551,6 +553,7 @@ def normalize_stream_runner(payload, game=None):
         "sport": game.get("sport") or payload.get("sport"),
         "league": game.get("league") or payload.get("league"),
         "_market_type": str(payload.get("type") or "market"),
+        "_market_closed": bool(game.get("_market_closed")),
         "_market_field": field_hint or "",
         "_selection_side": _selection_side(game, payload, field_hint),
         "_outcome_side": (
