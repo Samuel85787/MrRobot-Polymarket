@@ -1,0 +1,94 @@
+import unittest
+
+from golazo_api import (
+    _flatten_game,
+    _runner_key,
+    american_odds_to_decimal,
+    american_odds_to_probability,
+    best_order,
+    classificar_esporte,
+    format_american_odds,
+    runner_key_for_update,
+)
+
+
+class GolazoApiTests(unittest.TestCase):
+    def test_american_odds_conversion(self):
+        self.assertAlmostEqual(american_odds_to_decimal(150), 2.5)
+        self.assertAlmostEqual(american_odds_to_decimal(-150), 1.0 + 100.0 / 150.0)
+        self.assertAlmostEqual(american_odds_to_probability(150), 0.4)
+        self.assertEqual(format_american_odds(150), "+150")
+        self.assertEqual(format_american_odds(-115), "-115")
+
+    def test_invalid_american_odds_are_rejected(self):
+        for value in (0, "not-an-odd"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    american_odds_to_decimal(value)
+
+    def test_sport_classification_is_conservative(self):
+        expected = {
+            "NBA": "NBA",
+            "NFL": "NFL",
+            "ATP": "Tênis ATP",
+            "WTA": "Tênis WTA",
+            "CS2": "CS2",
+            "VALORANT": "VALORANT",
+        }
+        for league, category in expected.items():
+            with self.subTest(league=league):
+                self.assertEqual(classificar_esporte(league), category)
+        self.assertIsNone(classificar_esporte("NCAAB"))
+        self.assertIsNone(classificar_esporte("NBA CHAMPIONSHIP WINNER")) is False
+
+    def test_best_offer_uses_highest_decimal_return(self):
+        orders = [
+            {"id": "a", "odds": -110},
+            {"id": "b", "odds": 150},
+            {"id": "c", "odds": 120},
+        ]
+        self.assertEqual(best_order(orders)["id"], "b")
+
+    def test_rest_and_stream_runner_keys_match(self):
+        order = {
+            "type": "moneyline",
+            "participantID": "home-1",
+            "market": "moneyline",
+            "side": "back",
+            "odds": -110,
+        }
+        rest_key = _runner_key("game-1", order, "homeMoneylines")
+        stream_key = runner_key_for_update({"gameID": "game-1", **order})
+        self.assertEqual(rest_key, stream_key)
+
+    def test_orderbook_is_flattened_to_selection(self):
+        game = {
+            "id": "game-1",
+            "league": "NBA",
+            "sport": "Basketball",
+            "eventName": "Home vs Away",
+            "start": "2026-12-12T01:00:00Z",
+            "participants": [
+                {"id": "home-1", "homeAway": "home", "longName": "Home Team"},
+                {"id": "away-1", "homeAway": "away", "longName": "Away Team"},
+            ],
+            "homeMoneylines": [{
+                "id": "order-1",
+                "type": "moneyline",
+                "participantID": "home-1",
+                "market": "moneyline",
+                "side": "back",
+                "odds": -110,
+                "bet": 500,
+                "sumUntaken": 250,
+            }],
+        }
+        markets = _flatten_game(game, "NBA")
+        self.assertEqual(len(markets), 1)
+        self.assertEqual(markets[0]["_selection"], "Home Team")
+        self.assertEqual(markets[0]["_selection_side"], "home")
+        self.assertEqual(markets[0]["_sport"], "NBA")
+
+
+if __name__ == "__main__":
+    unittest.main()
