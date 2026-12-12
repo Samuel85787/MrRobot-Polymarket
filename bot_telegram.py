@@ -785,10 +785,16 @@ async def iniciar_monitor():
 async def loop_alert_history():
     while True:
         try:
-            atualizados = await update_resolutions()
-            set_service("alert_history", "ok", f"{atualizados} resultados atualizados")
-            if atualizados:
-                logger.info("Resultados de alertas atualizados: %s", atualizados)
+            if config.LEGACY_POLYMARKET_RESOLUTION_ENABLED:
+                atualizados = await update_resolutions()
+                set_service("alert_history", "ok", f"{atualizados} resultados históricos atualizados")
+                if atualizados:
+                    logger.info("Resultados históricos da Polymarket atualizados: %s", atualizados)
+            else:
+                set_service(
+                    "alert_history", "warning",
+                    "resolução automática dos resultados Golazo ainda não configurada",
+                )
             await asyncio.sleep(300)
         except asyncio.CancelledError:
             raise
