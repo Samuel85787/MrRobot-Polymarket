@@ -59,6 +59,27 @@ class GolazoMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(monitor.games["game-2"]["live"])
         self.assertTrue(monitor.markets[0]["_game"]["live"])
 
+    async def test_market_closed_event_stops_price_processing(self):
+        monitor = GolazoMonitor({
+            "leagues": ["NBA"],
+            "games": [{"id": "game-4", "league": "NBA", "ended": False}],
+            "markets": [{
+                "id": "market-4",
+                "game_id": "game-4",
+                "_runner_key": "runner-4",
+                "_sport": "NBA",
+                "_orders": [],
+                "_game": {"id": "game-4", "ended": False},
+            }],
+        })
+        await monitor.handle_message(json.dumps(["gameUpdate", {
+            "id": "game-4",
+            "ended": False,
+            "messageType": "marketClosed",
+        }]))
+        self.assertTrue(monitor.markets[0]["_market_closed"])
+        self.assertFalse(monitor.markets[0]["active"])
+
     async def test_matched_volume_update_does_not_fake_a_trade(self):
         monitor = GolazoMonitor({
             "leagues": [],
