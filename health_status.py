@@ -113,7 +113,6 @@ def format_status(monitor_active=True):
     else:
         lines.append(_service_line(services, "telegram_listener", "Telegram", "inicializando"))
 
-    lines.append(_service_line(services, "sports_ws", "Feed de placares", "aguardando conexão"))
     if services.get("alert_dispatch"):
         lines.append(_service_line(services, "alert_dispatch", "Fila de alertas"))
 
