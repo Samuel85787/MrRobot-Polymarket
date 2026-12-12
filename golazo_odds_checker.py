@@ -187,8 +187,9 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
             continue
         if str(market.get("_market_type") or "").lower() != "moneyline":
             continue
-        side = market.get("_selection_side")
-        if side not in {"home", "away"}:
+        selected_name = str(market.get("_selection") or "")
+        reference_side = reference._resolve_side(selected_name, home_team, away_team)
+        if reference_side not in {"home", "away"}:
             continue
 
         exchange_game = {
@@ -202,7 +203,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
         ):
             continue
 
-        reference_data = reference_map.get(side)
+        reference_data = reference_map.get(reference_side)
         if not reference_data:
             continue
         fair_probability = reference_data["consensus_prob"]
@@ -277,7 +278,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
 
         sent = await _send_golazo_value_alert(
             game, market,
-            {"name": home_team if side == "home" else away_team},
+            {"name": selected_name},
             fair_probability, reference_data, order, ev_data, commission_rate,
             tennis_analysis=tennis_analysis, sports_analysis=sports_analysis,
         )
