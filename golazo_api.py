@@ -209,6 +209,13 @@ def _runner_key(game_id, order, field_hint=None):
         # The stream uses market+side for 1X2 even when REST also supplies participantID.
         outcome_id = str(order.get("market") or participant_id or "")
         values = [str(game_id or ""), market_type, outcome_id, str(order.get("side") or "")]
+    elif market_type == "total":
+        # Totals are keyed by main/period market + OU + line; the stream's
+        # side field is "over"/"under", while REST may use yes/no there.
+        values = [
+            str(game_id or ""), market_type, str(order.get("market") or ""),
+            ou, total, spread,
+        ]
     elif participant_id:
         # Regular moneylines and spreads are keyed by participant; stream-only
         # market/side fields must not split the same runner from its REST snapshot.
@@ -335,6 +342,8 @@ def _flatten_game(game, category):
                 continue
             normalized_order = dict(order)
             normalized_order["type"] = _market_type_for_field(field, order.get("type"))
+            if field in {"over", "under"}:
+                normalized_order["OU"] = field
             key = _runner_key(game_id, normalized_order, field)
             item = by_key.setdefault(key, {
                 "id": f"{game_id}:{key}",
@@ -350,12 +359,12 @@ def _flatten_game(game, category):
                 "league": game.get("league"),
                 "_market_type": normalized_order["type"],
                 "_market_field": field,
-                "_selection_side": _selection_side(game, order, field),
+                "_selection_side": _selection_side(game, normalized_order, field),
                 "_outcome_side": (
-                    str(order.get("side") or "").lower()
-                    if str(order.get("side") or "").lower() in {"yes", "no"} else None
+                    str(normalized_order.get("side") or "").lower()
+                    if str(normalized_order.get("side") or "").lower() in {"yes", "no"} else None
                 ),
-                "_selection": _selection_label(game, order, field),
+                "_selection": _selection_label(game, normalized_order, field),
                 "_line": order.get("spread") if order.get("spread") is not None else order.get("total"),
                 "_runner_key": key,
                 "_orders": [],
@@ -520,9 +529,12 @@ def normalize_stream_runner(payload, game=None):
     field_hint = None
     side = str(payload.get("side") or "").lower()
     ou = str(payload.get("OU") or "").lower()
+    market_type = str(payload.get("type") or "").lower()
     market_id = str(payload.get("market") or "").lower()
     if ou in {"over", "under"}:
         field_hint = ou
+    elif market_type == "total" and str(payload.get("side") or "").lower() in {"over", "under"}:
+        field_hint = str(payload.get("side") or "").lower()
     elif market_id == "draw":
         field_hint = "draw1x2"
     elif payload.get("participantID"):
