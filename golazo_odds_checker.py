@@ -183,7 +183,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
         if market.get("_sport") != sport_name:
             continue
         # "no" is the opposite side of this binary selection, not the team's backing odd.
-        if market.get("_outcome_side") == "no":
+        if market.get("_outcome_side") != "yes":
             continue
         if str(market.get("_market_type") or "").lower() != "moneyline":
             continue
