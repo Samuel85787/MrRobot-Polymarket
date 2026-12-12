@@ -138,4 +138,6 @@ def format_status(monitor_active=True):
         lines.append(_service_line(services, "acesapi_quota", "AcesAPI / orçamento local"))
 
     lines.append(_service_line(services, "alert_history", "Histórico", "aguardando ciclo"))
+    if services.get("golazo_account"):
+        lines.append(_service_line(services, "golazo_account", "Conta Golazo"))
     return "\n".join(lines)
