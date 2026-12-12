@@ -290,6 +290,22 @@ def _event_title(game):
     return " x ".join(names) if names else "Evento não identificado"
 
 
+def _market_type_for_field(field, fallback=None):
+    """REST array names are authoritative for market type (some schemas reuse 'moneyline')."""
+    field_types = {
+        "homeMoneylines": "moneyline",
+        "awayMoneylines": "moneyline",
+        "homeSpreads": "spread",
+        "awaySpreads": "spread",
+        "over": "total",
+        "under": "total",
+        "homeMoneylines1x2": "moneyline1x2",
+        "awayMoneylines1x2": "moneyline1x2",
+        "draw1x2": "moneyline1x2",
+    }
+    return field_types.get(str(field), str(fallback or field))
+
+
 def _flatten_game(game, category):
     game_id = str(game.get("id") or "")
     if not game_id:
@@ -305,7 +321,9 @@ def _flatten_game(game, category):
         for order in orders:
             if not isinstance(order, dict):
                 continue
-            key = _runner_key(game_id, order, field)
+            normalized_order = dict(order)
+            normalized_order["type"] = _market_type_for_field(field, order.get("type"))
+            key = _runner_key(game_id, normalized_order, field)
             item = by_key.setdefault(key, {
                 "id": f"{game_id}:{key}",
                 "game_id": game_id,
@@ -318,7 +336,7 @@ def _flatten_game(game, category):
                 "_sport": category,
                 "sport": game.get("sport"),
                 "league": game.get("league"),
-                "_market_type": str(order.get("type") or field),
+                "_market_type": normalized_order["type"],
                 "_market_field": field,
                 "_selection_side": _selection_side(game, order, field),
                 "_selection": _selection_label(game, order, field),
@@ -384,8 +402,10 @@ async def fetch_market_snapshot():
         leagues = await get_available_leagues()
         _last_leagues = list(leagues)
         if not leagues:
-            set_service("golazo_rest", "warning", "nenhuma liga configurada para os esportes do bot")
-            return {"markets": [], "games": [], "leagues": []}
+            set_service("golazo_rest", "error", "nenhuma liga reconhecida; configure GOLAZO_LEAGUES com os códigos de getLeagues")
+            raise GolazoAPIError(
+                "Nenhuma liga Golazo reconhecida. Configure GOLAZO_LEAGUES com os códigos exatos retornados por getLeagues."
+            )
 
         semaphore = asyncio.Semaphore(max(1, min(5, int(config.GAMMA_MAX_CONCURRENT_REQUESTS))))
 
@@ -405,13 +425,22 @@ async def fetch_market_snapshot():
             return_exceptions=True,
         )
 
+        failures = [result for result in results if isinstance(result, Exception)]
+        if failures:
+            set_service(
+                "golazo_rest", "warning",
+                f"{len(failures)}/{len(leagues)} ligas falharam; snapshot anterior preservado",
+            )
+            logger.warning(
+                "Snapshot Golazo parcial (%s/%s ligas falharam); preservando mercados atuais",
+                len(failures), len(leagues),
+            )
+            return None
+
         normalized_games = []
         markets = []
         successful = 0
         for result in results:
-            if isinstance(result, Exception):
-                logger.warning("Falha no orderbook Golazo: %s", type(result).__name__)
-                continue
             league, category, games = result
             successful += 1
             for game in games:
