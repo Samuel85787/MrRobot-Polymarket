@@ -89,7 +89,9 @@ class GolazoMonitor:
                     self.tracker.add_price(key, probability)
                     self.last_best[key] = quote
                 except (TypeError, ValueError):
-                    pass
+                    self.last_best.pop(key, None)
+            else:
+                self.last_best.pop(key, None)
 
             # Do not emit a storm of whale alerts just because the initial
             # REST snapshot contains orders already resting on the exchange.
@@ -351,10 +353,9 @@ class GolazoMonitor:
             self._market_caption(market),
             f"Odds oferecidas: {format_american_odds(american)}"
             + (f" · decimal {decimal:.2f}" if decimal else ""),
-            f"Valor da ordem (bet): USD {bet:,.2f}",
+            f"Valor original (campo bet): USD {bet:,.2f}",
+            f"Stake ainda disponível (sumUntaken): USD {remaining:,.2f}",
         ]
-        if remaining > 0:
-            lines.append(f"Valor ainda não correspondido: USD {remaining:,.2f}")
         if impact > 0:
             lines.append(
                 f"Open interest do jogo: USD {_number(market.get('openInterest')):,.2f}"
@@ -403,6 +404,7 @@ class GolazoMonitor:
         market = normalize_stream_runner(payload, game)
         key = str(market.get("_runner_key") or runner_key_for_update(payload))
         existing = self.market_by_key.get(key)
+        is_new_runner = existing is None
         if existing:
             existing.update(market)
             existing["_orders"] = payload.get("sideOrders") or []
