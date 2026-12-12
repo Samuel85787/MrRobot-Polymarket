@@ -640,6 +640,7 @@ def get_period_metrics(hours=24):
         odds = db.execute("""
             SELECT COUNT(*) AS total,
                    SUM(CASE WHEN source = 'odds_value' AND token_id IS NOT NULL AND resolved_at IS NULL THEN 1 ELSE 0 END) AS pending,
+                   SUM(CASE WHEN source = 'golazo_odds_value' THEN 1 ELSE 0 END) AS golazo_odds_pending,
                    SUM(CASE WHEN source = 'odds_value' AND won = 1 THEN 1 ELSE 0 END) AS wins,
                    SUM(CASE WHEN source = 'odds_value' AND won = 0 THEN 1 ELSE 0 END) AS losses,
                    SUM(CASE WHEN source = 'odds_value' AND resolved_at IS NOT NULL AND won IS NULL THEN 1 ELSE 0 END) AS draws,
@@ -659,6 +660,7 @@ def get_period_metrics(hours=24):
         "spike_alerts": counts.get("price_spike", 0) + counts.get("golazo_price_move", 0),
         "odds_alerts": odds["total"] or 0,
         "odds_pending": odds["pending"] or 0,
+        "golazo_odds_pending": odds["golazo_odds_pending"] or 0,
         "odds_wins": odds["wins"] or 0,
         "odds_losses": odds["losses"] or 0,
         "odds_draws": odds["draws"] or 0,
