@@ -39,7 +39,7 @@ class GolazoApiTests(unittest.TestCase):
             with self.subTest(league=league):
                 self.assertEqual(classificar_esporte(league), category)
         self.assertIsNone(classificar_esporte("NCAAB"))
-        self.assertIsNone(classificar_esporte("NBA CHAMPIONSHIP WINNER")) is False
+        self.assertIsNone(classificar_esporte("NBA CHAMPIONSHIP WINNER"))
 
     def test_best_offer_uses_highest_decimal_return(self):
         orders = [
