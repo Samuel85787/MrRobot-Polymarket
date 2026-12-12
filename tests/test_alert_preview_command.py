@@ -15,8 +15,10 @@ class AlertPreviewCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PREÇO EM MOVIMENTO", message)
         self.assertIn("ORDEM DE GRANDE VOLUME", message)
         self.assertIn("OPORTUNIDADE DE VALOR", message)
-        self.assertIn("6.99x → 6.25x", message)
+        self.assertIn("Americanas: -110 → -125", message)
+        self.assertIn("Ainda não correspondido: USD 840", message)
         self.assertIn("Pinnacle: 1.50", message)
+        self.assertIn("Ordem em aberto não é aposta correspondida", message)
         self.assertIn("Valores fictícios", message)
 
 
