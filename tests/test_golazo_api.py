@@ -108,17 +108,45 @@ class GolazoApiTests(unittest.TestCase):
                 "type": "moneyline",
                 "participantID": "home-1",
                 "market": "moneyline",
-                "side": "back",
+                "side": "yes",
                 "odds": -110,
                 "bet": 500,
                 "sumUntaken": 250,
             }],
+            # Some REST schema examples reuse type=moneyline in these arrays.
+            "homeSpreads": [{
+                "id": "order-2",
+                "type": "moneyline",
+                "participantID": "home-1",
+                "spread": -5.5,
+                "odds": -105,
+                "bet": 100,
+                "sumUntaken": 100,
+            }],
+            "under": [{
+                "id": "order-3",
+                "type": "moneyline",
+                "market": "main",
+                "side": "under",
+                "OU": "under",
+                "total": 210.5,
+                "odds": -110,
+                "bet": 100,
+                "sumUntaken": 100,
+            }],
         }
         markets = _flatten_game(game, "NBA")
-        self.assertEqual(len(markets), 1)
-        self.assertEqual(markets[0]["_selection"], "Home Team")
-        self.assertEqual(markets[0]["_selection_side"], "home")
-        self.assertEqual(markets[0]["_sport"], "NBA")
+        self.assertEqual(len(markets), 3)
+        moneyline = next(item for item in markets if item["_market_type"] == "moneyline")
+        spread = next(item for item in markets if item["_market_type"] == "spread")
+        total = next(item for item in markets if item["_market_type"] == "total")
+        self.assertEqual(moneyline["_selection"], "Home Team")
+        self.assertEqual(moneyline["_selection_side"], "home")
+        self.assertEqual(spread["_selection"], "Home Team")
+        self.assertEqual(spread["_line"], -5.5)
+        self.assertEqual(total["_selection"], "Under 210.5")
+        self.assertEqual(total["_line"], 210.5)
+        self.assertEqual(moneyline["_sport"], "NBA")
 
 
 if __name__ == "__main__":
