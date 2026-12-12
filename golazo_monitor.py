@@ -186,7 +186,7 @@ class GolazoMonitor:
         parts = []
         if game.get("live"):
             parts.append("AO VIVO")
-        elif game.get("ended"):
+        elif game.get("ended") or game.get("messageType") == "marketClosed":
             parts.append("ENCERRADO")
         if score:
             parts.append(" x ".join(score))
@@ -203,7 +203,7 @@ class GolazoMonitor:
         return f"{selection} · {sport} · {market_type}{suffix}"
 
     def _process_runner(self, market, from_stream=False):
-        if not isinstance(market, dict) or market.get("closed"):
+        if not isinstance(market, dict) or market.get("closed") or market.get("_market_closed"):
             return
         key = str(market.get("_runner_key") or "")
         if not key:
@@ -254,11 +254,12 @@ class GolazoMonitor:
                 continue
 
             bet = _number(order.get("bet"))
-            remaining = _number(order.get("sumUntaken"))
-            impact = bet / open_interest if open_interest > 0 else 0.0
-            is_large = bet >= config.MIN_BET_AMOUNT
+            remaining = _number(order.get("sumUntaken"), bet)
+            visible_size = remaining if remaining > 0 else bet
+            impact = visible_size / open_interest if open_interest > 0 else 0.0
+            is_large = visible_size >= config.MIN_BET_AMOUNT
             is_material = (
-                remaining >= config.MIN_IMPACT_BET_AMOUNT
+                visible_size >= config.MIN_IMPACT_BET_AMOUNT
                 and impact >= config.WHALE_LIQUIDITY_RATIO
             )
             if not is_large and not is_material:
@@ -267,12 +268,12 @@ class GolazoMonitor:
             if not self._should_alert(f"order:{order_id}", config.WHALE_COOLDOWN_SECONDS):
                 continue
             reason = (
-                f"ordem de USD {bet:,.2f}"
+                f"oferta ainda disponível de USD {visible_size:,.2f}"
                 if is_large else f"impacto de {impact * 100:.1f}% do open interest"
             )
             self._queue_alert(
                 0, self.enviar_alerta_ordem,
-                (market, order, bet, remaining, impact, reason),
+                (market, order, bet, visible_size, impact, reason),
             )
 
         self.order_signatures[key] = current_signatures
@@ -420,12 +421,17 @@ class GolazoMonitor:
         previous = self.games.get(game_id, {})
         merged = dict(previous)
         merged.update(payload)
+        closed = bool(merged.get("ended")) or merged.get("messageType") == "marketClosed"
+        if merged.get("messageType") == "marketOpen" and not merged.get("ended"):
+            closed = False
+        merged["_market_closed"] = closed
         self.games[game_id] = merged
         for market in self.markets:
             if str(market.get("game_id") or "") == game_id:
                 market["_game"] = merged
                 market["closed"] = bool(merged.get("ended"))
-                market["active"] = not bool(merged.get("ended"))
+                market["_market_closed"] = closed
+                market["active"] = not closed
 
     def _handle_volume_update(self, payload):
         game_id = str(payload.get("gameID") or "")
