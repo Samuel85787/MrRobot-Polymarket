@@ -198,19 +198,25 @@ def _participant_maps(game):
 
 
 def _runner_key(game_id, order, field_hint=None):
-    """Stable identity for one side/line; deliberately excludes order ID and odds."""
-    values = [
-        str(game_id or ""),
-        str(order.get("type") or ""),
-        str(order.get("participantID") or ""),
-        str(order.get("market") or ""),
-        str(order.get("side") or ""),
-        str(order.get("OU") or ""),
-        str(order.get("spread") if order.get("spread") is not None else ""),
-        str(order.get("total") if order.get("total") is not None else ""),
-    ]
-    if not any(values[1:]):
-        values.append(str(field_hint or "unknown"))
+    """Stable identity across REST and stream; omit fields absent from REST snapshots."""
+    market_type = str(order.get("type") or "")
+    participant_id = str(order.get("participantID") or "")
+    spread = str(order.get("spread") if order.get("spread") is not None else "")
+    total = str(order.get("total") if order.get("total") is not None else "")
+    ou = str(order.get("OU") or "")
+
+    if participant_id:
+        # Regular moneylines and spreads are keyed by participant; stream-only
+        # market/side fields must not split the same runner from its REST snapshot.
+        values = [str(game_id or ""), market_type, participant_id, ou, spread, total]
+    else:
+        # Totals and 1X2 runners have no participantID; market + side identify them.
+        values = [
+            str(game_id or ""), market_type, str(order.get("market") or ""),
+            str(order.get("side") or ""), ou, spread, total,
+        ]
+        if not any(values[2:]):
+            values.append(str(field_hint or "unknown"))
     return "|".join(values)
 
 
@@ -332,6 +338,8 @@ def best_order(orders):
     valid = []
     for order in orders or []:
         try:
+            if order.get("mockOrder") is True or str(order.get("mockOrder", "")).lower() == "true":
+                continue
             decimal = american_odds_to_decimal(order.get("odds"))
             valid.append((decimal, order))
         except (TypeError, ValueError):
