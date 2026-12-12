@@ -256,9 +256,12 @@ class GolazoMonitor:
                 continue
 
             bet = _number(order.get("bet"))
-            remaining = _number(order.get("sumUntaken"), bet)
-            visible_size = remaining if remaining > 0 else bet
-            impact = visible_size / open_interest if open_interest > 0 else 0.0
+            remaining_raw = order.get("sumUntaken")
+            remaining = _number(remaining_raw, bet) if remaining_raw is not None else bet
+            visible_size = max(0.0, remaining)
+            impact = bet / open_interest if open_interest > 0 else 0.0
+            if visible_size <= 0:
+                continue
             is_large = visible_size >= config.MIN_BET_AMOUNT
             is_material = (
                 visible_size >= config.MIN_IMPACT_BET_AMOUNT
@@ -404,7 +407,6 @@ class GolazoMonitor:
         market = normalize_stream_runner(payload, game)
         key = str(market.get("_runner_key") or runner_key_for_update(payload))
         existing = self.market_by_key.get(key)
-        is_new_runner = existing is None
         if existing:
             existing.update(market)
             existing["_orders"] = payload.get("sideOrders") or []
