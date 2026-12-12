@@ -117,6 +117,15 @@ class GolazoApiTests(unittest.TestCase):
                 "odds": -110,
                 "bet": 500,
                 "sumUntaken": 250,
+            }, {
+                "id": "order-1-no",
+                "type": "moneyline",
+                "participantID": "home-1",
+                "market": "moneyline",
+                "side": "no",
+                "odds": 110,
+                "bet": 80,
+                "sumUntaken": 80,
             }],
             # Some REST schema examples reuse type=moneyline in these arrays.
             "homeSpreads": [{
@@ -141,8 +150,15 @@ class GolazoApiTests(unittest.TestCase):
             }],
         }
         markets = _flatten_game(game, "NBA")
-        self.assertEqual(len(markets), 3)
-        moneyline = next(item for item in markets if item["_market_type"] == "moneyline")
+        self.assertEqual(len(markets), 4)
+        moneyline = next(
+            item for item in markets
+            if item["_market_type"] == "moneyline" and item["_outcome_side"] == "yes"
+        )
+        moneyline_no = next(
+            item for item in markets
+            if item["_market_type"] == "moneyline" and item["_outcome_side"] == "no"
+        )
         spread = next(item for item in markets if item["_market_type"] == "spread")
         total = next(item for item in markets if item["_market_type"] == "total")
         self.assertEqual(moneyline["_selection"], "Home Team")
@@ -152,6 +168,7 @@ class GolazoApiTests(unittest.TestCase):
         self.assertEqual(total["_selection"], "Under 210.5")
         self.assertEqual(total["_line"], 210.5)
         self.assertEqual(moneyline["_sport"], "NBA")
+        self.assertEqual(moneyline_no["_selection"], "Contra Home Team")
 
 
 if __name__ == "__main__":
