@@ -655,8 +655,8 @@ def get_period_metrics(hours=24):
     return {
         "hours": periodo,
         "total": total,
-        "whale_alerts": counts.get("whale", 0),
-        "spike_alerts": counts.get("price_spike", 0),
+        "whale_alerts": counts.get("whale", 0) + counts.get("golazo_large_order", 0),
+        "spike_alerts": counts.get("price_spike", 0) + counts.get("golazo_price_move", 0),
         "odds_alerts": odds["total"] or 0,
         "odds_pending": odds["pending"] or 0,
         "odds_wins": odds["wins"] or 0,
