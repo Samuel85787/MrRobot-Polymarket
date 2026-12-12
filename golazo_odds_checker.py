@@ -1,6 +1,7 @@
 """Odds Value integration using The Odds API as reference and Golazo resting offers."""
 import asyncio
 import logging
+import math
 import time
 
 import aiohttp
@@ -27,10 +28,10 @@ def calcular_ev_liquido_golazo(fair_probability, american_odds, stake, commissio
     stake = float(stake)
     rate = float(commission_rate)
     decimal = american_odds_to_decimal(american_odds)
-    if not 0 < probability < 1:
+    if not math.isfinite(probability) or not 0 < probability < 1:
         raise ValueError("A probabilidade justa deve estar entre 0 e 1.")
-    if stake <= 0:
-        raise ValueError("A stake precisa ser positiva.")
+    if not math.isfinite(stake) or stake <= 0:
+        raise ValueError("A stake precisa ser finita e positiva.")
     if not 0 <= rate <= 1:
         raise ValueError("A comissão precisa estar entre 0 e 1.")
 
