@@ -135,7 +135,7 @@ async def _get_json(path, params=None):
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             record_latency("golazo_rest", (time.monotonic() - started) * 1000)
-            if attempt == 2:
+            if attempt == 4:
                 raise GolazoAPIError(f"Falha de conexão: {type(exc).__name__}") from None
             delay = 2 ** attempt
 
