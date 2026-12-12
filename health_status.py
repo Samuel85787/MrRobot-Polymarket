@@ -119,10 +119,10 @@ def format_status(monitor_active=True):
 
 
     if monitor_active:
-        lines.append(_service_line(services, "clob_ws", "Polymarket CLOB", "conectando"))
-        lines.append(_service_line(services, "gamma_api", "Mercados Gamma", "aguardando consulta"))
+        lines.append(_service_line(services, "golazo_ws", "Golazo Price Feed", "conectando"))
+        lines.append(_service_line(services, "golazo_rest", "Golazo orderbooks", "aguardando consulta"))
     else:
-        lines.append("⏸️ Polymarket CLOB e Gamma: pausados com o monitor")
+        lines.append("⏸️ Golazo REST e Price Feed: pausados com o monitor")
 
     odds = services.get("odds_api")
     if odds:
