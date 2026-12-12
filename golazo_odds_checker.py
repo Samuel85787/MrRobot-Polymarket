@@ -68,13 +68,11 @@ def _game_teams(market):
 
 
 def _available_size(order):
-    bet = reference._safe_metric(order.get("bet"))
     remaining = reference._safe_metric(order.get("sumUntaken"))
-    if bet is None:
-        return remaining or 0.0
-    if remaining is None:
-        return bet
-    return max(0.0, min(bet, remaining))
+    if remaining is not None:
+        return remaining
+    bet = reference._safe_metric(order.get("bet"))
+    return bet or 0.0
 
 
 async def _send_golazo_value_alert(
