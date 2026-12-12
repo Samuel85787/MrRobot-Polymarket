@@ -88,7 +88,10 @@ class GolazoApiTests(unittest.TestCase):
         )
 
     def test_total_runner_key_uses_market_and_side_without_participant(self):
-        rest_order = {"type": "total", "OU": "under", "total": 210.5}
+        rest_order = {
+            "type": "total", "market": "main", "side": "yes",
+            "OU": "under", "total": 210.5,
+        }
         stream_order = {
             "type": "total", "market": "main", "side": "under",
             "OU": "under", "total": 210.5,
