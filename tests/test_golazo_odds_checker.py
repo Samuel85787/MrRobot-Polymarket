@@ -21,6 +21,7 @@ class GolazoOddsValueTests(unittest.TestCase):
     def test_available_size_respects_zero_remaining_amount(self):
         self.assertEqual(_available_size({"bet": 100, "sumUntaken": 40}), 40)
         self.assertEqual(_available_size({"bet": 100, "sumUntaken": 0}), 0)
+        self.assertEqual(_available_size({"bet": 100, "sumUntaken": 70}), 70)
         self.assertEqual(_available_size({"bet": 100}), 100)
 
     def test_invalid_commission_and_probability_are_rejected(self):
