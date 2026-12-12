@@ -408,6 +408,12 @@ class GolazoMonitor:
             existing["_orders"] = payload.get("sideOrders") or []
             market = existing
         else:
+            if len(self.market_by_key) >= config.MAX_MARKETS_TO_MONITOR:
+                set_service(
+                    "golazo_rest", "warning",
+                    f"limite de {config.MAX_MARKETS_TO_MONITOR} seleções atingido",
+                )
+                return
             self.market_by_key[key] = market
             self.markets.append(market)
         if not market.get("openInterest") and game.get("openInterest") is not None:
