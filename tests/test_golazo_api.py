@@ -100,6 +100,20 @@ class GolazoApiTests(unittest.TestCase):
         stream_key = runner_key_for_update({"gameID": "game-2", **stream_order})
         self.assertEqual(rest_key, stream_key)
 
+    def test_spread_runner_key_matches_rest_and_stream(self):
+        rest_order = {
+            "type": "spread", "participantID": "home-1",
+            "side": "yes", "spread": -5.5,
+        }
+        stream_order = {
+            "type": "moneyline", "participantID": "home-1",
+            "side": "yes", "spread": -5.5,
+        }
+        self.assertEqual(
+            _runner_key("game-4", rest_order),
+            runner_key_for_update({"gameID": "game-4", **stream_order}),
+        )
+
     def test_orderbook_is_flattened_to_selection(self):
         game = {
             "id": "game-1",
