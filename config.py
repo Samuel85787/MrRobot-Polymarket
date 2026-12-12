@@ -138,9 +138,6 @@ SPORT_TAGS = {
 
 
 def validar_config():
-    if not GOLAZO_API_KEY:
-        raise ValueError("Configure GOLAZO_API_KEY no Render com a chave criada na Golazo44.")
-    
     if not TELEGRAM_BOT_TOKEN:
         raise ValueError("Configure TELEGRAM_BOT_TOKEN no Render.")
 
@@ -148,6 +145,9 @@ def validar_config():
         raise ValueError("Configure TELEGRAM_CHAT_ID no Render.")
 
     int(TELEGRAM_CHAT_ID)
+
+    if not GOLAZO_API_KEY:
+        raise ValueError("Configure GOLAZO_API_KEY no Render com a chave criada na Golazo44.")
 
     if TELEGRAM_USER_ID:
         int(TELEGRAM_USER_ID)
