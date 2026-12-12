@@ -197,40 +197,54 @@ def _participant_maps(game):
     return by_id, by_role
 
 
+def _canonical_market_type(market_type, spread=None, total=None):
+    """Normalize REST and Price Feed type labels to the same market family."""
+    normalized = str(market_type or "").strip().lower()
+    if normalized == "moneyline" and spread is not None:
+        return "spread"
+    if normalized == "moneyline" and total is not None:
+        return "total"
+    return normalized
+
+
 def _runner_key(game_id, order, field_hint=None):
-    """Stable identity across REST and stream; omit fields absent from REST snapshots."""
-    market_type = str(order.get("type") or "")
+    """Stable identity across REST snapshots and stream updates."""
+    market_type = _canonical_market_type(
+        order.get("type"), order.get("spread"), order.get("total")
+    )
     participant_id = str(order.get("participantID") or "")
+    market = str(order.get("market") or "")
+    side = str(order.get("side") or "").lower()
+    ou = str(order.get("OU") or "").lower()
     spread = str(order.get("spread") if order.get("spread") is not None else "")
     total = str(order.get("total") if order.get("total") is not None else "")
-    ou = str(order.get("OU") or "")
 
     if market_type == "moneyline1x2":
-        # The stream uses market+side for 1X2 even when REST also supplies participantID.
-        outcome_id = str(order.get("market") or participant_id or "")
-        values = [str(game_id or ""), market_type, outcome_id, str(order.get("side") or "")]
-    elif market_type == "total":
-        # Totals are keyed by main/period market + OU + line; the stream's
-        # side field is "over"/"under", while REST may use yes/no there.
-        values = [
-            str(game_id or ""), market_type, str(order.get("market") or ""),
-            ou, total, spread,
-        ]
-    elif participant_id:
-        # Regular moneylines and spreads are keyed by participant; stream-only
-        # market/side fields must not split the same runner from its REST snapshot.
-        values = [
+        # For 1X2, the outcome is market + side (yes/no), not participantID.
+        return "|".join((str(game_id or ""), market_type, market or participant_id, side))
+    if market_type == "total" or ou in {"over", "under"}:
+        # Price Feed uses side=over/under; REST may put yes/no there and
+        # carry the outcome in OU. OU is the canonical outcome identifier.
+        outcome = ou if ou in {"over", "under"} else (
+            side if side in {"over", "under"} else str(field_hint or "")
+        )
+        return "|".join((str(game_id or ""), "total", market, outcome, total))
+    if participant_id:
+        # YES and NO are distinct offers on the same participant outcome.
+        outcome_side = side if side in {"yes", "no"} else side
+        return "|".join((
             str(game_id or ""), market_type, participant_id,
-            str(order.get("side") or ""), ou, spread, total,
-        ]
-    else:
-        # Totals and 1X2 runners have no participantID; market + side identify them.
-        values = [
-            str(game_id or ""), market_type, str(order.get("market") or ""),
-            str(order.get("side") or ""), ou, spread, total,
-        ]
-        if not any(values[2:]):
-            values.append(str(field_hint or "unknown"))
+            outcome_side, spread, total,
+        ))
+
+    if market_type == "moneyline":
+        outcome = market or str(field_hint or "")
+        return "|".join((str(game_id or ""), market_type, outcome, side))
+    values = [
+        str(game_id or ""), market_type, market, side, ou, spread, total,
+    ]
+    if not any(values[2:]):
+        values.append(str(field_hint or "unknown"))
     return "|".join(values)
 
 
@@ -322,7 +336,7 @@ def _market_type_for_field(field, fallback=None):
         "awayMoneylines1x2": "moneyline1x2",
         "draw1x2": "moneyline1x2",
     }
-    return field_types.get(str(field), str(fallback or field))
+    return _canonical_market_type(field_types.get(str(field), str(fallback or field)))
 
 
 def _flatten_game(game, category):
@@ -471,7 +485,11 @@ async def fetch_market_snapshot():
             league, category, games = result
             successful += 1
             for game in games:
-                if not isinstance(game, dict) or bool(game.get("ended")):
+                if (
+                    not isinstance(game, dict)
+                    or bool(game.get("ended"))
+                    or bool(game.get("isSpecials"))
+                ):
                     continue
                 game_copy = dict(game)
                 game_copy["_sport"] = category
@@ -552,7 +570,9 @@ def normalize_stream_runner(payload, game=None):
         "_sport": category,
         "sport": game.get("sport") or payload.get("sport"),
         "league": game.get("league") or payload.get("league"),
-        "_market_type": str(payload.get("type") or "market"),
+        "_market_type": _canonical_market_type(
+            payload.get("type"), payload.get("spread"), payload.get("total")
+        ),
         "_market_closed": bool(game.get("_market_closed")),
         "_market_field": field_hint or "",
         "_selection_side": _selection_side(game, payload, field_hint),
