@@ -967,6 +967,7 @@ async def main():
         await fechar_sessao_acesapi()
         await fechar_sessao_espn()
         await fechar_sessao_golazo()
+        await fechar_sessao_golazo()
 
 
 if __name__ == "__main__":
