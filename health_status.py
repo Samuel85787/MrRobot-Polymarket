@@ -113,16 +113,15 @@ def format_status(monitor_active=True):
     else:
         lines.append(_service_line(services, "telegram_listener", "Telegram", "inicializando"))
 
-    lines.append(_service_line(services, "sports_ws", "Feed de placares", "aguardando conexão"))
     if services.get("alert_dispatch"):
         lines.append(_service_line(services, "alert_dispatch", "Fila de alertas"))
 
 
     if monitor_active:
-        lines.append(_service_line(services, "clob_ws", "Polymarket CLOB", "conectando"))
-        lines.append(_service_line(services, "gamma_api", "Mercados Gamma", "aguardando consulta"))
+        lines.append(_service_line(services, "golazo_ws", "Golazo Price Feed", "conectando"))
+        lines.append(_service_line(services, "golazo_rest", "Golazo orderbooks", "aguardando consulta"))
     else:
-        lines.append("⏸️ Polymarket CLOB e Gamma: pausados com o monitor")
+        lines.append("⏸️ Golazo REST e Price Feed: pausados com o monitor")
 
     odds = services.get("odds_api")
     if odds:
@@ -139,4 +138,6 @@ def format_status(monitor_active=True):
         lines.append(_service_line(services, "acesapi_quota", "AcesAPI / orçamento local"))
 
     lines.append(_service_line(services, "alert_history", "Histórico", "aguardando ciclo"))
+    if services.get("golazo_account"):
+        lines.append(_service_line(services, "golazo_account", "Conta Golazo"))
     return "\n".join(lines)

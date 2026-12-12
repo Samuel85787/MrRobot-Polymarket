@@ -7,10 +7,10 @@ import re
 import aiohttp
 
 import config
-from clob_websocket import PolymarketMonitor
-from gamma_api import fetch_active_markets
-from odds_checker import check_arbitrage, get_quota_status, atualizar_saldo_api, calcular_intervalo_odds
-from sports_score_checker import conectar_sports_ws
+from golazo_monitor import GolazoMonitor
+from golazo_api import fetch_market_snapshot, fechar_sessao as fechar_sessao_golazo
+from odds_checker import get_quota_status, atualizar_saldo_api, calcular_intervalo_odds
+from golazo_odds_checker import check_arbitrage_golazo
 from telegram_notifier import fechar_notificador, iniciar_notificador, send_alert
 from alert_history import (initialize as inicializar_historico, get_metrics, update_resolutions, get_sport_metrics, get_extreme_alerts, replay_backtest, get_period_metrics, get_sport_ranking, get_state, set_state, get_api_usage)
 from health_status import set_service, format_status, get_services, get_latency_metrics
@@ -309,11 +309,12 @@ async def processar_comando(texto):
     elif texto in ["/latencia", "/latency"]:
         metricas = get_latency_metrics()
         nomes = {
-            "gamma_api": "Gamma / mercados",
+            "golazo_rest": "Golazo / orderbooks",
+            "golazo_snapshot": "Golazo / snapshot",
             "odds_api": "The Odds API",
             "espn": "ESPN",
             "acesapi": "AcesAPI / tênis",
-            "clob_alert_total": "CLOB até alerta",
+            "golazo_ws": "Golazo Price Feed",
             "telegram_delivery": "Envio Telegram",
         }
         linhas = ["⏱️ LATÊNCIA RECENTE", "━━━━━━━━━━━━━━━━━━━━"]
@@ -336,35 +337,38 @@ async def processar_comando(texto):
 
     elif texto == "/config":
         await enviar_mensagem(
-            "CONFIGURAÇÃO ATUAL\n"
-            f"EV mínimo: {config.ODDS_EDGE_THRESHOLD * 100:.2f}%\n"
-            f"Stake simulada: ${config.ODDS_ESTIMATED_STAKE_USD:.2f}\n"
-            f"Spread máximo: {config.ODDS_MAX_SPREAD_PCT:.2f}%\n"
-            f"Slippage máximo: {config.ODDS_MAX_SLIPPAGE_PCT:.2f}%\n"
-            f"Liquidez mínima no melhor ask: ${config.ODDS_MIN_TOP_ASK_USD:.2f}\n"
-            f"Cooldown Odds: {config.ODDS_COOLDOWN_SECONDS}s\n"
-            f"Consulta de odds: a cada {config.ODDS_CHECK_INTERVAL / 3600:.1f} horas\n"
-            f"Feeds por ciclo: {config.ODDS_API_MAX_FEEDS_PER_CYCLE}\n"
-            f"Reserva de créditos: {config.ODDS_API_CREDITS_RESERVE}\n"
+            "CONFIGURAÇÃO GOLAZO44\n"
+            f"EV líquido mínimo: {config.ODDS_EDGE_THRESHOLD * 100:.2f}%\n"
+            f"Stake de referência: ${config.ODDS_ESTIMATED_STAKE_USD:.2f}\n"
+            f"Comissão taker de fallback: {config.GOLAZO_COMMISSION_RATE * 100:.2f}%\n"
+            f"Limite de ordem grande: ${config.MIN_BET_AMOUNT:,.0f}\n"
+            f"Impacto mínimo no open interest: {config.WHALE_LIQUIDITY_RATIO * 100:.1f}%\n"
+            f"Oscilação da probabilidade implícita: {config.PRICE_SPIKE_THRESHOLD * 100:.1f}%\n"
+            f"Cooldown de movimento: {config.SPIKE_COOLDOWN_SECONDS}s\n"
+            f"Cooldown de ordem grande: {config.WHALE_COOLDOWN_SECONDS}s\n"
+            f"Refresh REST: {config.MARKET_REFRESH_SECONDS}s\n"
+            f"Feeds por ciclo da Odds API: {config.ODDS_API_MAX_FEEDS_PER_CYCLE}\n"
+            f"Reserva de créditos Odds API: {config.ODDS_API_CREDITS_RESERVE}\n"
             f"Análise automática AcesAPI: {'ativada' if config.ACESAPI_AUTO_ANALYSIS_ENABLED else 'desativada (economiza créditos)'}"
         )
 
     elif texto in ["/resumo", "/hoje"]:
         dados = get_period_metrics(24)
         pnl = dados["simulated_pnl_usd"]
-        pnl_texto = f"${pnl:+.2f}" if pnl is not None else "sem resultados simulados"
+        pnl_texto = "$" + f"{pnl:+.2f}" if pnl is not None else "sem resultados simulados"
         roi = dados["avg_roi_pct"]
         roi_texto = f"{roi:+.1f}%" if roi is not None else "—"
         mensagem = (
             "RESUMO — ÚLTIMAS 24 HORAS\n"
             f'Alertas registrados: {dados["total"]}\n'
             f'Odds Value: {dados["odds_alerts"]}\n'
-            f'Apostas grandes: {dados["whale_alerts"]}\n'
-            f'Oscilações de preço: {dados["spike_alerts"]}\n'
-            f'Odds Value pendentes: {dados["odds_pending"]}\n'
-            f'Resultados encerrados: {dados["odds_wins"]} acertos / {dados["odds_losses"]} erros / {dados["odds_draws"]} empates\n'
-            f'P&L hipotético: {pnl_texto} | ROI médio: {roi_texto}\n'
-            "Valores financeiros são simulações dos alertas, não operações executadas."
+            f'Grandes ofertas Golazo: {dados["whale_alerts"]}\n'
+            f'Movimentos de odds: {dados["spike_alerts"]}\n'
+            f'Pendentes da Polymarket antiga: {dados["odds_pending"]}\n'
+            f'Golazo EV sem liquidação automática: {dados["golazo_odds_pending"]}\n'
+            f'Resultados legados: {dados["odds_wins"]} acertos / {dados["odds_losses"]} erros / {dados["odds_draws"]} empates\n'
+            f'P&L simulado legado: {pnl_texto} | ROI médio: {roi_texto}\n'
+            "Os sinais Golazo ainda não entram no P&L: não há liquidação automática configurada."
         )
         await enviar_mensagem(mensagem)
 
@@ -453,7 +457,7 @@ async def processar_comando(texto):
             "Estado: pausado por proteção local" if aces["paused"] else "Estado: ativo",
             "",
             "🏀 ESPN: cache local e limite interno; sem quota pública documentada.",
-            "🟣 Gamma/CLOB: fontes públicas do Polymarket.",
+            "🟢 Golazo44: REST para mercados e Price Feed para atualizações em tempo real.",
             "",
             f"Armazenamento AcesAPI: {armazenamento_aces}.",
             "Análise automática de tênis: ativada" if config.ACESAPI_AUTO_ANALYSIS_ENABLED else "Análise automática de tênis: desativada para preservar créditos.",
@@ -646,23 +650,23 @@ async def processar_comando(texto):
         mensagem = (
             "👁️ PRÉVIA VISUAL  ·  DEMONSTRAÇÃO"
             "\n━━━━━━━━━━━━━━━━━━━━\n"
-            "📈 PREÇO EM MOVIMENTO  ·  ▲ SUBIU\n"
+            "📉 ODDS ENCURTARAM  ·  GOLAZO44\n"
             "Celtics x Bucks  ·  NBA\n"
             "🎯 Boston Celtics\n"
-            "$0.143 → $0.160  (+12.3%)\n"
-            "Retorno bruto se vencer: 6.99x → 6.25x\n"
-            "💧 Liquidez: $11,345\n\n"
-            "🐋 ORDEM DE GRANDE VOLUME\n"
+            "Americanas: -110 → -125\n"
+            "Decimais: 1.91 → 1.80\n"
+            "Prob. implícita: 52.4% → 55.6%\n\n"
+            "🐋 ORDEM DE GRANDE VOLUME  ·  GOLAZO44\n"
             "Thunder x Bucks  ·  NBA\n"
-            "🟢 COMPRA  ·  Thunder\n"
-            "Ordem: $1,680  ·  preço: $0.840\n"
-            "Retorno bruto: 1.19x\n"
-            "Fluxo 30 min: compras $1,978 (3) · vendas $0 (0)\n\n"
+            "Odds oferecidas: +150 (decimal 2.50)\n"
+            "Valor original (campo bet): USD 1,680\n"
+            "Stake ainda disponível (sumUntaken): USD 840\n"
+            "Open interest do jogo: USD 8,400\n\n"
             "🎯 OPORTUNIDADE DE VALOR  ·  EXEMPLO\n"
-            "Pinnacle: 1.50  ·  prob. sem vig: 66.7%\n"
-            "Polymarket: 0.500  ·  retorno bruto: 2.00x\n"
-            "EV líquido: +8.5%  ·  stake: $50.00\n\n"
-            "ⓘ Valores fictícios apenas para demonstrar o layout. Nenhum sinal real foi gerado ou salvo."
+            "Pinnacle: 1.50  ·  consenso sem vig: 66.7%\n"
+            "Golazo: +150 (2.50 decimal)\n"
+            "EV líquido estimado: +8.5%  ·  stake: USD 50.00\n\n"
+            "ⓘ Valores fictícios. Ordem em aberto não é aposta correspondida. Nenhum sinal foi salvo."
         )
         await enviar_mensagem(mensagem)
     elif texto == "/status":
@@ -754,11 +758,16 @@ async def iniciar_monitor():
     try:
         logger.info("Buscando mercados")
         set_service("monitor", "checking", "carregando mercados")
-        markets = await fetch_active_markets()
-        markets = markets or []
-        logger.info("Mercados carregados: %s", len(markets))
-        monitor_instance = PolymarketMonitor(markets)
-        set_service("monitor", "ok", f"{len(markets)} mercados carregados")
+        snapshot = await fetch_market_snapshot()
+        if snapshot is None:
+            raise RuntimeError("A API Golazo não conseguiu carregar um snapshot válido.")
+        markets = snapshot.get("markets") or []
+        logger.info(
+            "Golazo carregou %s seleções em %s ligas",
+            len(markets), len(snapshot.get("leagues") or []),
+        )
+        monitor_instance = GolazoMonitor(snapshot)
+        set_service("monitor", "ok", f"{len(markets)} seleções carregadas")
         await monitor_instance.run()
     except asyncio.CancelledError:
         motivo = (
@@ -779,10 +788,16 @@ async def iniciar_monitor():
 async def loop_alert_history():
     while True:
         try:
-            atualizados = await update_resolutions()
-            set_service("alert_history", "ok", f"{atualizados} resultados atualizados")
-            if atualizados:
-                logger.info("Resultados de alertas atualizados: %s", atualizados)
+            if config.LEGACY_POLYMARKET_RESOLUTION_ENABLED:
+                atualizados = await update_resolutions()
+                set_service("alert_history", "ok", f"{atualizados} resultados históricos atualizados")
+                if atualizados:
+                    logger.info("Resultados históricos da Polymarket atualizados: %s", atualizados)
+            else:
+                set_service(
+                    "alert_history", "ok",
+                    "histórico ativo; liquidação Golazo ainda não conectada",
+                )
             await asyncio.sleep(300)
         except asyncio.CancelledError:
             raise
@@ -799,7 +814,7 @@ async def loop_odds_value():
                 await asyncio.sleep(5)
                 continue
             mercados_atuais = monitor_instance.markets if monitor_instance else None
-            await check_arbitrage(mercados_atuais)
+            await check_arbitrage_golazo(mercados_atuais)
             # Interrompe a espera se o monitor for desligado; ao religar,
             # a verificação volta a ocorrer sem aguardar o intervalo inteiro.
             restante = max(
@@ -912,7 +927,8 @@ async def main():
     logger.info("Iniciando bot")
     config.validar_config()
     logger.info(
-        "Origem das credenciais: Telegram=%s | Odds API=%s",
+        "Origem das credenciais: Golazo=%s | Telegram=%s | Odds API=%s",
+        "variável de ambiente" if config.GOLAZO_API_KEY_FROM_ENV else "não configurada",
         "variável de ambiente" if config.TELEGRAM_BOT_TOKEN_FROM_ENV else "não configurada",
         "variável de ambiente" if config.ODDS_API_KEY_FROM_ENV else "não configurada",
     )
@@ -923,7 +939,6 @@ async def main():
 
     background_tasks = [
         asyncio.create_task(supervisionar_tarefa("health-server", iniciar_servidor_web)),
-        asyncio.create_task(supervisionar_tarefa("sports-websocket", conectar_sports_ws)),
         asyncio.create_task(supervisionar_tarefa("telegram-listener", escutar_telegram)),
         asyncio.create_task(supervisionar_tarefa("odds-value", loop_odds_value)),
         asyncio.create_task(supervisionar_tarefa("alert-history", loop_alert_history)),
@@ -951,6 +966,7 @@ async def main():
         await fechar_notificador()
         await fechar_sessao_acesapi()
         await fechar_sessao_espn()
+        await fechar_sessao_golazo()
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ class BotStatusUiTests(unittest.IsolatedAsyncioTestCase):
     async def test_paused_status_is_clear_and_compact(self):
         with patch.object(bot_telegram, "monitor_ativo", False), \
              patch.object(bot_telegram, "monitor_instance", None), \
-             patch.object(bot_telegram, "format_status", return_value="🟢 Telegram: comandos e envios OK\n⏸️ Polymarket CLOB e Gamma: pausados com o monitor"), \
+             patch.object(bot_telegram, "format_status", return_value="🟢 Telegram: comandos e envios OK\n⏸️ Golazo REST e Price Feed: pausados com o monitor"), \
              patch.object(bot_telegram, "enviar_mensagem", new=AsyncMock()) as send:
             await bot_telegram.processar_comando("/status")
 
@@ -17,7 +17,7 @@ class BotStatusUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Monitor: ⏸️ PAUSADO", message)
         self.assertIn("Nenhum mercado está sendo acompanhado", message)
         self.assertIn("Para começar a monitorar: /start", message)
-        self.assertIn("Polymarket CLOB e Gamma: pausados", message)
+        self.assertIn("Golazo REST e Price Feed: pausados", message)
         self.assertNotIn("Sem dados", message)
         self.assertLess(len(message), 1000)
 
@@ -45,7 +45,7 @@ class BotStatusUiTests(unittest.IsolatedAsyncioTestCase):
 class BotLatencyUiTests(unittest.IsolatedAsyncioTestCase):
     async def test_latency_command_shows_source_percentiles(self):
         metrics = {
-            "gamma_api": {
+            "golazo_rest": {
                 "samples": 12,
                 "last_ms": 85,
                 "average_ms": 70,
@@ -66,7 +66,7 @@ class BotLatencyUiTests(unittest.IsolatedAsyncioTestCase):
 
         message = send.await_args.args[0]
         self.assertIn("LATÊNCIA RECENTE", message)
-        self.assertIn("Gamma / mercados: p50 65 ms", message)
+        self.assertIn("Golazo / orderbooks: p50 65 ms", message)
         self.assertIn("Envio Telegram: p50 50 ms · p95 80 ms", message)
 
 
