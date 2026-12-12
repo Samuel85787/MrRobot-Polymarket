@@ -273,7 +273,7 @@ class GolazoMonitor:
             )
             self._queue_alert(
                 0, self.enviar_alerta_ordem,
-                (market, order, bet, visible_size, impact, reason),
+                (market, order, bet, remaining, impact, reason),
             )
 
         self.order_signatures[key] = current_signatures
