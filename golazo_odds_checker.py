@@ -134,7 +134,7 @@ async def _send_golazo_value_alert(
         )
         if sent:
             record_alert(
-                "odds_value", "Golazo EV líquido", market,
+                "golazo_odds_value", "Golazo EV líquido", market,
                 outcome=info["name"],
                 entry_price=1.0 / decimal,
                 reference_prob=fair_probability,
