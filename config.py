@@ -39,6 +39,26 @@ TELEGRAM_USER_ID = os.getenv("TELEGRAM_USER_ID", "").strip()
 ODDS_API_KEY_FROM_ENV = bool(os.getenv("ODDS_API_KEY", "").strip())
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
 
+# Golazo44 exposes the 4casters API. The same key authenticates REST and WebSocket.
+GOLAZO_API_KEY = (
+    os.getenv("GOLAZO_API_KEY", "").strip()
+    or os.getenv("FOURCASTERS_API_KEY", "").strip()
+)
+GOLAZO_API_KEY_FROM_ENV = bool(GOLAZO_API_KEY)
+GOLAZO_API_BASE_URL = os.getenv(
+    "GOLAZO_API_BASE_URL", "https://api.4casters.io"
+).strip().rstrip("/")
+GOLAZO_PRICE_WS_URL = os.getenv(
+    "GOLAZO_PRICE_WS_URL", "wss://streaming-api.4casters.io/price-stream"
+).strip()
+GOLAZO_SITE_URL = os.getenv("GOLAZO_SITE_URL", "https://golazo44.com").strip()
+# Optional exact league list; syntax supports overrides such as ATP:Tênis ATP.
+GOLAZO_LEAGUES = os.getenv("GOLAZO_LEAGUES", "").strip()
+GOLAZO_COMMISSION_RATE = numero("GOLAZO_COMMISSION_RATE", 0.01, 0)
+if GOLAZO_COMMISSION_RATE > 1:
+    raise ValueError("Configuração inválida: GOLAZO_COMMISSION_RATE")
+
+# Legacy URLs retained only for historical records created before the migration.
 POLYMARKET_BASE_URL = "https://polymarket.com"
 GAMMA_BASE_URL = "https://gamma-api.polymarket.com"
 CLOB_BASE_URL = "https://clob.polymarket.com"
@@ -112,6 +132,9 @@ SPORT_TAGS = {
 
 
 def validar_config():
+    if not GOLAZO_API_KEY:
+        raise ValueError("Configure GOLAZO_API_KEY no Render com a chave criada na Golazo44.")
+    
     if not TELEGRAM_BOT_TOKEN:
         raise ValueError("Configure TELEGRAM_BOT_TOKEN no Render.")
 
