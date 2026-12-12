@@ -256,7 +256,8 @@ def _selection_label(game, order, field_hint=None):
     side = _side_from_field(field_hint)
     if side in {"home", "away"} and side in by_role:
         participant = by_role[side]
-        return str(participant.get("longName") or participant.get("shortName") or side.title())
+        label = str(participant.get("longName") or participant.get("shortName") or side.title())
+        return f"Contra {label}" if str(order.get("side") or "").lower() == "no" else label
     if side == "draw" or market_id.lower() == "draw":
         return "Contra empate" if str(order.get("side") or "").lower() == "no" else "Empate"
     if side in {"over", "under"}:
@@ -350,6 +351,10 @@ def _flatten_game(game, category):
                 "_market_type": normalized_order["type"],
                 "_market_field": field,
                 "_selection_side": _selection_side(game, order, field),
+                "_outcome_side": (
+                    str(order.get("side") or "").lower()
+                    if str(order.get("side") or "").lower() in {"yes", "no"} else None
+                ),
                 "_selection": _selection_label(game, order, field),
                 "_line": order.get("spread") if order.get("spread") is not None else order.get("total"),
                 "_runner_key": key,
