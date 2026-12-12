@@ -52,9 +52,9 @@ def classificar_esporte(league, sport=""):
     """Map an exchange league/game to the categories used by this bot."""
     league_key = _normalizar_texto(league)
     sport_key = _normalizar_texto(sport)
-    if "NBA" in league_key or sport_key in {"BASKETBALL", "BASKET"}:
+    if "NBA" in league_key:
         return "NBA"
-    if "NFL" in league_key or "AMERICANFOOTBALL" in sport_key:
+    if "NFL" in league_key:
         return "NFL"
     if "ATP" in league_key:
         return "Tênis ATP"
