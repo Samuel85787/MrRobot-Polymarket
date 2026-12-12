@@ -1,6 +1,6 @@
 import unittest
 
-from golazo_odds_checker import calcular_ev_liquido_golazo
+from golazo_odds_checker import _available_size, calcular_ev_liquido_golazo
 
 
 class GolazoOddsValueTests(unittest.TestCase):
@@ -17,6 +17,11 @@ class GolazoOddsValueTests(unittest.TestCase):
         self.assertAlmostEqual(result["fee_if_lose_usd"], 0.10)
         self.assertAlmostEqual(result["expected_profit_usd"], 2.375)
         self.assertAlmostEqual(result["net_ev_pct"], 23.75)
+
+    def test_available_size_respects_zero_remaining_amount(self):
+        self.assertEqual(_available_size({"bet": 100, "sumUntaken": 40}), 40)
+        self.assertEqual(_available_size({"bet": 100, "sumUntaken": 0}), 0)
+        self.assertEqual(_available_size({"bet": 100}), 100)
 
     def test_invalid_commission_and_probability_are_rejected(self):
         with self.assertRaises(ValueError):
