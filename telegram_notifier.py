@@ -74,7 +74,7 @@ async def fechar_notificador():
 async def send_alert(
     text: str,
     button_url: str | None = None,
-    button_label: str = "Abrir no Polymarket ↗",
+    button_label: str = "Abrir no site ↗",
 ) -> bool:
     """Send consistently styled, HTML-safe Telegram messages."""
     global _last_send_time
