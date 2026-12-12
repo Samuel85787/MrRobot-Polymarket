@@ -226,7 +226,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
             continue
 
         event_key = (
-            f"{game.get('id', '')}:{side}:{market.get('_runner_key', '')}"
+            f"{game.get('id', '')}:{reference_side}:{market.get('_runner_key', '')}"
         )
         now = time.monotonic()
         last = _last_alert.get(event_key)
@@ -250,9 +250,7 @@ async def _process_odds_game(game, markets, sport_name, session, commission_rate
                     )
                     if tennis_analysis.get("status") == "ok":
                         tennis_analysis["reference_prob"] = fair_probability
-                        tennis_analysis["selected_player"] = (
-                            home_team if side == "home" else away_team
-                        )
+                        tennis_analysis["selected_player"] = selected_name
                     else:
                         tennis_analysis = None
                 except asyncio.CancelledError:
