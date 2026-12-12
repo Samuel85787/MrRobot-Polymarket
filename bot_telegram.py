@@ -7,10 +7,10 @@ import re
 import aiohttp
 
 import config
-from clob_websocket import PolymarketMonitor
-from gamma_api import fetch_active_markets
-from odds_checker import check_arbitrage, get_quota_status, atualizar_saldo_api, calcular_intervalo_odds
-from sports_score_checker import conectar_sports_ws
+from golazo_monitor import GolazoMonitor
+from golazo_api import fetch_market_snapshot
+from odds_checker import get_quota_status, atualizar_saldo_api, calcular_intervalo_odds
+from golazo_odds_checker import check_arbitrage_golazo
 from telegram_notifier import fechar_notificador, iniciar_notificador, send_alert
 from alert_history import (initialize as inicializar_historico, get_metrics, update_resolutions, get_sport_metrics, get_extreme_alerts, replay_backtest, get_period_metrics, get_sport_ranking, get_state, set_state, get_api_usage)
 from health_status import set_service, format_status, get_services, get_latency_metrics
@@ -309,11 +309,12 @@ async def processar_comando(texto):
     elif texto in ["/latencia", "/latency"]:
         metricas = get_latency_metrics()
         nomes = {
-            "gamma_api": "Gamma / mercados",
+            "golazo_rest": "Golazo / orderbooks",
+            "golazo_snapshot": "Golazo / snapshot",
             "odds_api": "The Odds API",
             "espn": "ESPN",
             "acesapi": "AcesAPI / tênis",
-            "clob_alert_total": "CLOB até alerta",
+            "golazo_ws": "Golazo Price Feed",
             "telegram_delivery": "Envio Telegram",
         }
         linhas = ["⏱️ LATÊNCIA RECENTE", "━━━━━━━━━━━━━━━━━━━━"]
@@ -453,7 +454,7 @@ async def processar_comando(texto):
             "Estado: pausado por proteção local" if aces["paused"] else "Estado: ativo",
             "",
             "🏀 ESPN: cache local e limite interno; sem quota pública documentada.",
-            "🟣 Gamma/CLOB: fontes públicas do Polymarket.",
+            "🟢 Golazo44: REST para mercados e Price Feed para atualizações em tempo real.",
             "",
             f"Armazenamento AcesAPI: {armazenamento_aces}.",
             "Análise automática de tênis: ativada" if config.ACESAPI_AUTO_ANALYSIS_ENABLED else "Análise automática de tênis: desativada para preservar créditos.",
@@ -660,7 +661,7 @@ async def processar_comando(texto):
             "Fluxo 30 min: compras $1,978 (3) · vendas $0 (0)\n\n"
             "🎯 OPORTUNIDADE DE VALOR  ·  EXEMPLO\n"
             "Pinnacle: 1.50  ·  prob. sem vig: 66.7%\n"
-            "Polymarket: 0.500  ·  retorno bruto: 2.00x\n"
+            "Golazo: +150 (2.50 decimal)  ·  prob. implícita: 40.0%\n"
             "EV líquido: +8.5%  ·  stake: $50.00\n\n"
             "ⓘ Valores fictícios apenas para demonstrar o layout. Nenhum sinal real foi gerado ou salvo."
         )
@@ -754,11 +755,16 @@ async def iniciar_monitor():
     try:
         logger.info("Buscando mercados")
         set_service("monitor", "checking", "carregando mercados")
-        markets = await fetch_active_markets()
-        markets = markets or []
-        logger.info("Mercados carregados: %s", len(markets))
-        monitor_instance = PolymarketMonitor(markets)
-        set_service("monitor", "ok", f"{len(markets)} mercados carregados")
+        snapshot = await fetch_market_snapshot()
+        if snapshot is None:
+            raise RuntimeError("A API Golazo não conseguiu carregar um snapshot válido.")
+        markets = snapshot.get("markets") or []
+        logger.info(
+            "Golazo carregou %s seleções em %s ligas",
+            len(markets), len(snapshot.get("leagues") or []),
+        )
+        monitor_instance = GolazoMonitor(snapshot)
+        set_service("monitor", "ok", f"{len(markets)} seleções carregadas")
         await monitor_instance.run()
     except asyncio.CancelledError:
         motivo = (
@@ -799,7 +805,7 @@ async def loop_odds_value():
                 await asyncio.sleep(5)
                 continue
             mercados_atuais = monitor_instance.markets if monitor_instance else None
-            await check_arbitrage(mercados_atuais)
+            await check_arbitrage_golazo(mercados_atuais)
             # Interrompe a espera se o monitor for desligado; ao religar,
             # a verificação volta a ocorrer sem aguardar o intervalo inteiro.
             restante = max(
@@ -912,7 +918,8 @@ async def main():
     logger.info("Iniciando bot")
     config.validar_config()
     logger.info(
-        "Origem das credenciais: Telegram=%s | Odds API=%s",
+        "Origem das credenciais: Golazo=%s | Telegram=%s | Odds API=%s",
+        "variável de ambiente" if config.GOLAZO_API_KEY_FROM_ENV else "não configurada",
         "variável de ambiente" if config.TELEGRAM_BOT_TOKEN_FROM_ENV else "não configurada",
         "variável de ambiente" if config.ODDS_API_KEY_FROM_ENV else "não configurada",
     )
@@ -923,7 +930,6 @@ async def main():
 
     background_tasks = [
         asyncio.create_task(supervisionar_tarefa("health-server", iniciar_servidor_web)),
-        asyncio.create_task(supervisionar_tarefa("sports-websocket", conectar_sports_ws)),
         asyncio.create_task(supervisionar_tarefa("telegram-listener", escutar_telegram)),
         asyncio.create_task(supervisionar_tarefa("odds-value", loop_odds_value)),
         asyncio.create_task(supervisionar_tarefa("alert-history", loop_alert_history)),
