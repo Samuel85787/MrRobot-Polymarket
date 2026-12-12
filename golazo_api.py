@@ -489,6 +489,7 @@ async def fetch_market_snapshot():
                     not isinstance(game, dict)
                     or bool(game.get("ended"))
                     or bool(game.get("isSpecials"))
+                    or game.get("messageType") == "marketClosed"
                 ):
                     continue
                 game_copy = dict(game)
