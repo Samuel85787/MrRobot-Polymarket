@@ -493,12 +493,20 @@ class AlertHistoryTests(unittest.TestCase):
 
         alert_history.record_alert("whale", "BUY", market)
         alert_history.record_alert("price_spike", "SPIKE_UP", market)
+        alert_history.record_alert("golazo_large_order", "resting_order", market)
+        alert_history.record_alert("golazo_price_move", "SHORTENED", market)
+        alert_history.record_alert(
+            "golazo_odds_value", "Golazo EV líquido", market,
+            entry_price=0.40, reference_prob=0.50, ev_pct=20, stake_usd=100,
+            details={"provider": "golazo44", "american_odds": 150},
+        )
 
         summary = alert_history.get_period_metrics(24)
-        self.assertEqual(summary["total"], 5)
-        self.assertEqual(summary["whale_alerts"], 1)
-        self.assertEqual(summary["spike_alerts"], 1)
-        self.assertEqual(summary["odds_alerts"], 3)
+        self.assertEqual(summary["total"], 8)
+        self.assertEqual(summary["whale_alerts"], 2)
+        self.assertEqual(summary["spike_alerts"], 2)
+        self.assertEqual(summary["odds_alerts"], 4)
+        self.assertEqual(summary["golazo_odds_pending"], 1)
         self.assertEqual(summary["odds_wins"], 2)
         self.assertEqual(summary["odds_losses"], 1)
         self.assertEqual(summary["pnl_samples"], 3)
