@@ -116,6 +116,10 @@ ALERT_URGENT_OVERFLOW_MAXSIZE = inteiro("ALERT_URGENT_OVERFLOW_MAXSIZE", 100, 1)
 
 # False conserva o comportamento original: aguardar /start.
 AUTO_START = booleano("AUTO_START", False)
+# O histórico antigo da Polymarket pode ser resolvido separadamente, se desejado.
+LEGACY_POLYMARKET_RESOLUTION_ENABLED = booleano(
+    "LEGACY_POLYMARKET_RESOLUTION_ENABLED", False
+)
 
 SETTINGS_FILE = os.getenv("SETTINGS_FILE", "settings.json")
 
