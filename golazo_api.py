@@ -205,7 +205,11 @@ def _runner_key(game_id, order, field_hint=None):
     total = str(order.get("total") if order.get("total") is not None else "")
     ou = str(order.get("OU") or "")
 
-    if participant_id:
+    if market_type == "moneyline1x2":
+        # The stream uses market+side for 1X2 even when REST also supplies participantID.
+        outcome_id = str(order.get("market") or participant_id or "")
+        values = [str(game_id or ""), market_type, outcome_id, str(order.get("side") or "")]
+    elif participant_id:
         # Regular moneylines and spreads are keyed by participant; stream-only
         # market/side fields must not split the same runner from its REST snapshot.
         values = [str(game_id or ""), market_type, participant_id, ou, spread, total]
